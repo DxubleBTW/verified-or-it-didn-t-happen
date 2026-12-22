@@ -33,14 +33,17 @@ def oom_kills():
 
 
 def read_candidate():
+    """(bytes or None, problem or None)"""
     path = os.path.join(WORK, "candidate.json")
     try:
         st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CANDIDATE:
-            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None, None
+        if st.st_size > MAX_CANDIDATE:
+            return None, "oversize"
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        return None
+        return None, None
     try:
         data = b""
         while len(data) <= MAX_CANDIDATE:
@@ -50,7 +53,7 @@ def read_candidate():
             data += chunk
     finally:
         os.close(fd)
-    return data if len(data) <= MAX_CANDIDATE else None
+    return (data, None) if len(data) <= MAX_CANDIDATE else (None, "oversize")
 
 
 def kill_group(pid):
@@ -88,7 +91,11 @@ def main():
         ready, _, _ = select.select([fd], [], [], min(remaining, 0.2))
         if ready:
             chunk = os.read(fd, 1 << 16)
-            if not chunk:
+            if not chunk:  # output closed: the program may still be working
+                try:
+                    proc.wait(max(0, limit - (time.monotonic() - start)))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
                 break
             if len(kept) < MAX_OUT:
                 kept += chunk[: MAX_OUT - len(kept)]
@@ -110,7 +117,7 @@ def main():
     except OSError:
         pass
 
-    candidate = read_candidate()
+    candidate, problem = read_candidate()
     header = {
         "rc": rc,
         "timed_out": timed_out,
@@ -118,6 +125,7 @@ def main():
         "seconds": seconds,
         "out_len": len(kept),
         "cand_len": None if candidate is None else len(candidate),
+        "candidate_problem": problem,
         "tail": bytes(tail[-TAIL_KEEP:]).decode("utf-8", "replace"),
     }
     out = sys.stdout.buffer

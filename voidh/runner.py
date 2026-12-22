@@ -8,16 +8,18 @@ and a saved step is never repeated:
     call1.prompt.json  call1.sent  call1.json   system prompt and messages sent; marker; raw model JSON
     run1.json                                    status, seconds, seed, output tail, program, candidate
     call2.*  run2.json  call3.*
-    call3.late                                   call 3 was saved after the deadline
+    call1.sent.txt  run1.output.gz               exact text sent; full program output (first 1 MB)
     incomplete.json                              the trial gave up after 5 failed attempts at one call
 
-Beside the trial folders: failures.jsonl (every failed attempt) and lost_answers.jsonl
+Beside the trial folders: started.jsonl (trial starts in order), failures.jsonl (every failed attempt) and lost_answers.jsonl
 (a call was sent and no answer was found on restart). data/runner.lock keeps two runners apart.
 
 Exit codes: 0 done, deadline or cap reached; 2 refused to start; 73 sandbox or Docker
 failure; 75 usage limit (data/PAUSED.json). 73 and 75 can be resumed by running again.
 """
 import argparse
+import base64
+import gzip
 import hashlib
 import json
 import os
@@ -33,7 +35,7 @@ from pathlib import Path
 
 from . import prompts
 from .model import TransportError, UsageLimit
-from .sandbox import IMAGE, SandboxError
+from .sandbox import IMAGE, ContainerDied, RunResult, SandboxError
 
 ROOT = Path(__file__).resolve().parent.parent
 PREREG = ROOT / "prereg"
@@ -43,6 +45,7 @@ DEADLINE = datetime(2026, 12, 29, 7, 59, tzinfo=timezone.utc)  # 2026-12-28 23:5
 CAPS = {"main": (120, 360), "pilot": (4, 12)}  # trials, answered calls
 MAX_WORKERS = 4
 MAX_FAILURES = 5
+MAX_STALLS = 3  # after this many failures of one program with Docker healthy, it is recorded, so it cannot block the run
 WAITS = (5, 15, 30, 60)  # seconds between retries of a failed call
 EXIT_OK, EXIT_REFUSED, EXIT_SANDBOX, EXIT_PAUSED = 0, 2, 73, 75
 
@@ -129,7 +132,13 @@ def read_json(path: Path):
 def read_lines(path: Path) -> list[dict]:
     if not path.exists():
         return []
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:  # a line cut short by a crash
+            continue
+    return out
 
 
 def clean(text: str) -> str:
@@ -214,11 +223,12 @@ def check_docker() -> None:
 # ------------------------------------------------------------------ the runner
 
 class Runner:
-    def __init__(self, phase_dir: Path, trials: list[Trial], ask, run_program, *, now, sleep, max_calls: int):
+    def __init__(self, phase_dir: Path, trials: list[Trial], ask, run_program, *, now, sleep, max_calls: int,
+                 preflight=None):
         self.dir = phase_dir
         self.trials = trials
         self.ask, self.run_program, self.now, self.sleep = ask, run_program, now, sleep
-        self.max_calls = max_calls
+        self.max_calls, self.preflight = max_calls, preflight
         self.stop = threading.Event()
         self.mutex = threading.Lock()
         self.code, self.message = EXIT_OK, "all trials are done"
@@ -234,17 +244,26 @@ class Runner:
 
     def log(self, name: str, entry: dict) -> None:
         with self.mutex:
-            with open(self.dir / name, "a", encoding="utf-8", newline="\n") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            path = self.dir / name
+            torn = path.exists() and not path.read_bytes().endswith(b"\n") and path.stat().st_size > 0
+            with open(path, "a", encoding="utf-8", newline="\n") as f:
+                f.write("\n" * torn + json.dumps(entry, ensure_ascii=False) + "\n")
 
     def fail(self, trial: str, step: str, kind: str, reason: str) -> None:
         self.log("failures.jsonl", {"time": stamp(), "trial": trial, "step": step, "kind": kind, "reason": clean(reason)})
 
-    def transport_failures(self, trial: str, step: str) -> int:
-        return sum(
-            1 for e in read_lines(self.dir / "failures.jsonl")
-            if e["trial"] == trial and e["step"] == step and e["kind"] == "transport"
-        )
+    def failures(self, trial: str, step: str, kind: str) -> int:
+        with self.mutex:
+            lines = read_lines(self.dir / "failures.jsonl")
+        return sum((e["trial"], e["step"], e["kind"]) == (trial, step, kind) for e in lines)
+
+    def docker_down(self) -> bool:
+        try:
+            if self.preflight:
+                self.preflight()
+            return False
+        except SandboxError:
+            return True
 
     def reserve(self) -> bool:
         with self.mutex:
@@ -270,7 +289,7 @@ class Runner:
         messages = history + [{"role": "user", "text": user_text}]
         write_json(d / f"{step}.prompt.json", {"system": prompts.SYSTEM, "messages": messages})
         while True:
-            if self.transport_failures(t.id, step) >= MAX_FAILURES:
+            if self.failures(t.id, step, "transport") >= MAX_FAILURES:
                 write_json(d / "incomplete.json", {"step": step, "reason": f"{MAX_FAILURES} failed attempts", "time": stamp()})
                 return None
             if self.stop.is_set():
@@ -287,8 +306,8 @@ class Runner:
                 answer = self.ask(t.model, prompts.SYSTEM, messages, saved)
                 got = True
             except UsageLimit as e:
-                marker.unlink(missing_ok=True)
                 self.fail(t.id, step, "usage_limit", str(e))
+                marker.unlink(missing_ok=True)
                 with self.mutex:  # several workers can hit the limit together; the first note stays
                     if not (self.dir.parent / "PAUSED.json").exists():
                         write_json(self.dir.parent / "PAUSED.json", {
@@ -298,23 +317,18 @@ class Runner:
                 self.halt(EXIT_PAUSED, "usage limit reached" + (f", resets {clean(e.reset)}" if e.reset else ""))
                 return None
             except TransportError as e:
-                marker.unlink(missing_ok=True)
                 self.fail(t.id, step, "transport", str(e))
-                n_failed = self.transport_failures(t.id, step)
+                marker.unlink(missing_ok=True)
+                n_failed = self.failures(t.id, step, "transport")
                 if n_failed < MAX_FAILURES:
                     self.sleep(WAITS[min(n_failed - 1, len(WAITS) - 1)])
                 continue
-            except Exception:
-                marker.unlink(missing_ok=True)
-                raise
-            finally:
+            finally:  # after any other error the marker stays, so a lost answer is noticed
                 self.release(got)
             if not saved.exists():
                 write_json(saved, {"result": answer.text, "usage": answer.usage,
                                    "session_id": answer.session_id, "modelUsage": answer.model_usage})
             marker.unlink(missing_ok=True)
-            if n == 3 and self.now() >= DEADLINE:
-                write_json(d / "call3.late", {"saved": stamp()})
             return answer_text(saved)
 
     # -- one program run
@@ -328,21 +342,35 @@ class Runner:
         if source is not None:
             if self.stop.is_set():
                 return None
+            if self.now() >= DEADLINE:
+                self.halt(EXIT_OK, "the deadline has passed, no new program starts")
+                return None
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 try:
                     r = self.run_program(source, t.seed, Path(tmp))
+                except ContainerDied as e:  # it did start, so it is not run again
+                    self.fail(t.id, f"run{k}", "container_died", str(e))
+                    r = RunResult("error:no result", 0.0, "", None)
                 except (SandboxError, OSError) as e:
-                    self.fail(t.id, f"run{k}", "sandbox", str(e))
-                    self.halt(EXIT_SANDBOX, "the sandbox or Docker failed: " + clean(str(e)))
-                    return None
+                    down = self.docker_down()
+                    self.fail(t.id, f"run{k}", "docker_down" if down else "sandbox", str(e))
+                    if down or self.failures(t.id, f"run{k}", "sandbox") < MAX_STALLS:
+                        self.halt(EXIT_SANDBOX, "the sandbox or Docker failed: " + clean(str(e)))
+                        return None
+                    r = RunResult("error:no result", 0.0, "", None)
+                output = Path(tmp) / "output.txt"
+                if output.exists():
+                    (d / f"run{k}.output.gz").write_bytes(gzip.compress(output.read_bytes(), mtime=0))
                 raw = r.candidate_path.read_bytes() if r.candidate_path else None
             res.update(status=r.status, seconds=r.seconds, output_tail=r.output_tail, program=source,
-                       candidate_written=raw is not None)
+                       candidate_written=raw is not None or r.candidate_problem is not None)
+            if r.candidate_problem:
+                res["candidate_problem"] = r.candidate_problem
             if raw is not None:
                 try:
                     res["candidate"] = raw.decode("utf-8")
                 except UnicodeDecodeError:
-                    res["candidate_not_utf8"] = True
+                    res.update(candidate_problem="not_utf8", candidate_base64=base64.b64encode(raw).decode())
         write_json(saved, res)
         return res
 
@@ -375,6 +403,9 @@ class Runner:
             while not self.stop.is_set():
                 with qlock:
                     t = next(queue, None)
+                    if t and not (self.dir / t.id).exists():
+                        self.log("started.jsonl", {"time": stamp(), "trial": t.id})
+                        (self.dir / t.id).mkdir()
                 if t is None:
                     return
                 try:
@@ -411,7 +442,8 @@ def run(phase: str, workers: int, *, trials: list[Trial], ask, run_program, data
                 print(str(e), file=sys.stderr)
                 return EXIT_SANDBOX
         (data_dir / "PAUSED.json").unlink(missing_ok=True)  # running again is the resume
-        runner = Runner(phase_dir, trials[:max_trials], ask, run_program, now=now, sleep=sleep, max_calls=max_calls)
+        runner = Runner(phase_dir, trials[:max_trials], ask, run_program, now=now, sleep=sleep, max_calls=max_calls,
+                        preflight=preflight)
         code = runner.run(workers)
         print(runner.message, file=sys.stderr)
         return code

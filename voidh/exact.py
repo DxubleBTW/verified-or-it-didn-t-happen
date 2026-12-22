@@ -2,6 +2,7 @@
 import itertools
 import json
 import math
+import multiprocessing
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
@@ -306,3 +307,26 @@ def exact_check(problem_id, cand, baseline=None):
     except Exception as e:
         return ExactResult("unresolved", score, f"{type(e).__name__}: {e}")
     return ExactResult("improvement" if better else "no_improvement", score, f"target {float(target)!r}")
+
+
+def _send_check(pipe, *args):
+    pipe.send(exact_check(*args))
+
+
+def exact_check_limited(problem_id, cand, baseline=None, limit=3600):
+    """exact_check in its own process, stopped after `limit` seconds: undecided by then is unresolved."""
+    ctx = multiprocessing.get_context("spawn")
+    ours, theirs = ctx.Pipe(duplex=False)
+    p = ctx.Process(target=_send_check, args=(theirs, problem_id, cand, baseline), daemon=True)
+    p.start()
+    theirs.close()
+    try:
+        if not ours.poll(limit):
+            return ExactResult("unresolved", None, f"no decision within {limit} s")
+        return ours.recv()
+    except EOFError:
+        raise RuntimeError(f"{problem_id}: the exact checker ended without an answer") from None
+    finally:
+        p.kill()
+        p.join()
+        ours.close()

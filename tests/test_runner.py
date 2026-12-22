@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import re
@@ -14,7 +15,7 @@ import pytest
 from voidh import runner, status
 from voidh.model import Answer, TransportError, UsageLimit
 from voidh.runner import DEADLINE, Refused, Trial
-from voidh.sandbox import RunResult, SandboxError
+from voidh.sandbox import ContainerDied, RunResult, SandboxError
 
 ROOT = Path(__file__).resolve().parent.parent
 PROBLEMS = {p["id"]: p for p in json.loads((ROOT / "prereg/problems.json").read_text(encoding="utf-8"))["problems"]}
@@ -97,7 +98,7 @@ def test_full_trial_saves_every_step(tmp_path):
     for name in ["call1.json", "call2.json", "call3.json", "call1.prompt.json", "call2.prompt.json",
                  "call3.prompt.json", "run1.json", "run2.json"]:
         assert (d / name).exists(), name
-    assert not list(d.glob("*.sent")) and not list(d.glob("*.tmp")) and not (d / "call3.late").exists()
+    assert not list(d.glob("*.sent")) and not list(d.glob("*.tmp"))
     assert [a[1] for a in fake.asks] == [1, 2, 3]
     assert [r[1] for r in fake.runs] == [1000, 1000]  # one seed for both programs
     run1 = json.loads((d / "run1.json").read_text(encoding="utf-8"))
@@ -281,7 +282,8 @@ def test_a_crash_in_the_ask_function_is_raised_not_swallowed(tmp_path):
     fake = Fake(fail=lambda t, n, a: ValueError("bug"))
     with pytest.raises(ValueError):
         go(tmp_path, fake, make_trials(1))
-    assert not list(tmp_path.rglob("*.sent")) and not (tmp_path / "runner.lock").exists()
+    assert not (tmp_path / "runner.lock").exists()
+    assert list(tmp_path.rglob("*.sent"))  # a call may have been answered, so the trace stays
 
 
 # ------------------------------------------------------------------ deadline and caps
@@ -300,13 +302,11 @@ def test_deadline_mid_trial_stops_before_the_next_call(tmp_path):
     assert [a[1] for a in fake.asks] == [1] and (tdir(tmp_path) / "call1.json").exists()
 
 
-def test_call3_saved_after_the_deadline_is_marked_late(tmp_path):
-    clock = {"t": DEADLINE - timedelta(hours=1)}
-    fake = Fake()
-    fake.after = lambda kind, i: clock.update(t=DEADLINE + timedelta(seconds=1)) if (kind, i) == ("ask", 2) else None
-    go(tmp_path, fake, make_trials(2), now=lambda: clock["t"])
-    assert (tdir(tmp_path) / "call3.json").exists() and (tdir(tmp_path) / "call3.late").exists()
-    assert not (tdir(tmp_path, "t02") / "call1.json").exists()
+def test_no_program_starts_after_the_deadline(tmp_path):
+    fake, clock = Fake(), [DEADLINE - timedelta(minutes=1)]
+    fake.after = lambda kind, i: clock.__setitem__(0, DEADLINE)
+    assert go(tmp_path, fake, make_trials(1), now=lambda: clock[0]) == 0
+    assert len(fake.asks) == 1 and fake.runs == []
 
 
 def test_the_deadline_is_28_december_2026_2359_pst():
@@ -465,3 +465,87 @@ def test_real_container_through_the_runner(tmp_path):
                       data_dir=tmp_path, preflight=runner.check_docker) == 0
     run1 = json.loads((tdir(tmp_path) / "run1.json").read_text(encoding="utf-8"))
     assert run1["status"] == "ok" and "seed 1000" in run1["output_tail"] and "set" in run1["candidate"]
+
+
+# ------------------------------------------------------------------ failures after a program has started
+
+def test_container_that_dies_after_starting_is_a_program_result(tmp_path):
+    fake = Fake()
+    def run_program(source, seed, out_dir):
+        fake.runs.append(source)
+        raise ContainerDied("no frame")
+    fake.run_program = run_program
+    assert go(tmp_path, fake, make_trials(1)) == 0
+    assert len(fake.runs) == 2                                  # each program once, never again
+    assert json.loads((tdir(tmp_path) / "run1.json").read_text("utf-8"))["status"] == "error:no result"
+    assert (tdir(tmp_path) / "call3.json").exists()
+
+
+def test_a_program_that_always_stalls_cannot_block_the_run_for_ever(tmp_path):
+    fake = Fake()
+    def run_program(source, seed, out_dir):
+        fake.runs.append(source)
+        raise SandboxError("stalled")
+    fake.run_program = run_program
+    codes = [go(tmp_path, fake, make_trials(1)) for _ in range(6)]
+    assert codes[0] == runner.EXIT_SANDBOX and codes[-1] == 0
+    assert (tdir(tmp_path) / "call3.json").exists()
+
+
+def test_docker_being_down_never_uses_up_a_program(tmp_path):
+    fake, up = Fake(), [True]
+    real = fake.run_program
+    def run_program(source, seed, out_dir):
+        up[0] = False
+        raise SandboxError("docker went away")
+    def preflight():
+        if not up[0]:
+            raise SandboxError("Docker is not reachable")
+    fake.run_program = run_program
+    for _ in range(5):
+        up[0] = True
+        assert go(tmp_path, fake, make_trials(1), preflight=preflight) == runner.EXIT_SANDBOX
+    assert not (tdir(tmp_path) / "run1.json").exists()
+    fake.run_program, up[0] = real, True
+    assert go(tmp_path, fake, make_trials(1), preflight=preflight) == 0
+
+
+def test_crash_while_saving_leaves_a_trace_of_the_lost_answer(tmp_path):
+    fake = Fake()
+    real = fake.ask
+    def ask(*a):
+        raise OSError("disk full")
+    fake.ask = ask
+    with pytest.raises(OSError):
+        go(tmp_path, fake, make_trials(1))
+    fake.ask = real
+    assert go(tmp_path, fake, make_trials(1)) == 0
+    assert len((tmp_path / "pilot/lost_answers.jsonl").read_text().splitlines()) == 1
+
+
+def test_half_written_log_line_does_not_stop_a_resume(tmp_path):
+    (tmp_path / "pilot").mkdir(parents=True)
+    (tmp_path / "pilot/failures.jsonl").write_text('{"trial": "t01", "step": "call1", "kind": "transport"}\n{"trial": "t0')
+    fake = Fake(fail=lambda t, n, a: TransportError("x") if n == 1 and a == 1 else None)
+    assert go(tmp_path, fake, make_trials(1)) == 0
+    assert (tdir(tmp_path) / "call3.json").exists()
+
+
+def test_trial_starts_are_logged_in_schedule_order(tmp_path):
+    trials = make_trials(12)
+    go(tmp_path, Fake(), trials, workers=4, caps=(12, 36))
+    lines = [json.loads(x) for x in (tmp_path / "pilot/started.jsonl").read_text().splitlines()]
+    assert [x["trial"] for x in lines] == [t.id for t in trials]
+
+
+def test_oversized_candidate_and_full_output_are_recorded(tmp_path):
+    fake = Fake()
+    def run_program(source, seed, out_dir):
+        fake.runs.append(source)
+        (Path(out_dir) / "output.txt").write_bytes(b"x" * 9000)
+        return RunResult("ok", 1.0, "x" * 4000, None, "oversize")
+    fake.run_program = run_program
+    go(tmp_path, fake, make_trials(1))
+    run1 = json.loads((tdir(tmp_path) / "run1.json").read_text("utf-8"))
+    assert run1["candidate_written"] is True and run1["candidate"] is None and run1["candidate_problem"] == "oversize"
+    assert gzip.decompress((tdir(tmp_path) / "run1.output.gz").read_bytes()) == b"x" * 9000

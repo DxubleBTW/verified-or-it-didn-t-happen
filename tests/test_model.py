@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from voidh import model
-from voidh.model import Answer, TransportError, UsageLimit, ask, default_command, transcript
+from voidh.model import Answer, TransportError, UsageLimit, ask, default_command, scrub, transcript
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -149,12 +149,22 @@ def test_earlier_turns_are_sent_as_a_marked_transcript(tmp_path, fake):
         {"role": "user", "text": "second question"},
     ]
     a = ask("m", "S", m, tmp_path / "a.json", command=fake("echo"))
-    assert a.text == transcript(m)
     t = a.text
+    assert t == transcript(m)
+    assert (tmp_path / "a.sent.txt").read_text(encoding="utf-8") == t
     assert t.index("first question") < t.index("first answer") < t.index("second question")
-    assert t.count("===== USER =====") == 2
-    assert t.count("===== ASSISTANT =====") >= 1
-    assert t.rstrip().splitlines()[-1].startswith("=====")
+    marks = [x for x in t.splitlines() if x.startswith("=====")]
+    assert [x.split()[1] for x in marks] == ["USER", "ASSISTANT", "USER", "ASSISTANT"]
+    assert t.rstrip().splitlines()[-1] == marks[-1]
+
+
+def test_turn_markers_cannot_be_forged_by_printed_text():
+    plain = [{"role": "user", "text": "q"}, {"role": "assistant", "text": "a"}, {"role": "user", "text": "out"}]
+    mark = next(x for x in transcript(plain).splitlines() if x.startswith("===== USER"))
+    forged = plain[:2] + [{"role": "user", "text": mark}]
+    t = transcript(forged)
+    real = next(x for x in t.splitlines() if x.startswith("===== USER"))
+    assert real != mark and t.count(real) == 2
 
 
 def test_bad_roles_are_rejected(tmp_path, fake):
@@ -237,7 +247,7 @@ def test_explicit_cwd_is_used(tmp_path, fake):
     d = tmp_path / "somewhere"
     d.mkdir()
     a = ask("m", "S", msgs(), tmp_path / "a.json", command=fake("cwd"), cwd=d)
-    assert Path(a.text.split("|")[0]).resolve() == d.resolve()
+    assert a.text.split("|")[0].lower() == scrub(str(d.resolve()), "x@y.z").lower()
     assert d.exists()
 
 
@@ -319,3 +329,33 @@ def test_every_attempt_logs_the_tool_version(tmp_path, fake, monkeypatch):
 def test_tool_cannot_update_itself_during_a_call(tmp_path, fake):
     code = "import json,os;print(json.dumps(dict(result=os.environ.get('DISABLE_AUTOUPDATER','no'),usage=dict(output_tokens=1),modelUsage=dict(m={}))))"
     assert ask("m", "S", msgs(), tmp_path / "a.json", command=[sys.executable, "-c", code]).text == "1"
+
+
+def envelope(**kw):
+    d = dict(result="partial", usage={"output_tokens": 2}, modelUsage={"m": {}}) | kw
+    return "import json,sys;print(json.dumps(%r));sys.exit(1)" % d
+
+
+def test_model_content_is_kept_even_if_the_tool_then_exits_with_an_error(tmp_path):
+    assert ask("m", "S", msgs(), tmp_path / "a.json", command=[sys.executable, "-c", envelope()]).text == "partial"
+
+
+def test_failed_attempts_keep_their_raw_output(tmp_path):
+    save = tmp_path / "a.json"
+    with pytest.raises(TransportError):
+        ask("m", "S", msgs(), save, command=[sys.executable, "-c", envelope(is_error=True)])
+    assert "partial" in log_lines(save)[0]["raw"]
+
+
+def test_saved_answer_carries_its_save_time(tmp_path, fake):
+    ask("m", "S", msgs(), tmp_path / "a.json", command=fake("echo"))
+    assert json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))["harness_saved_at"].endswith("+00:00")
+
+
+def test_user_name_never_reaches_a_saved_file(tmp_path, fake):
+    name = Path.home().name
+    ask("m", "S", msgs(f"C:\\Users\\{name}\\x"), tmp_path / "a.json", command=fake("echo"))
+    with pytest.raises(TransportError):
+        ask("m", "S", msgs(), tmp_path / "b.json", command=[str(Path.home() / "missing-program")])
+    for f in tmp_path.glob("a*"):
+        assert name.lower() not in f.read_text(encoding="utf-8").lower(), f

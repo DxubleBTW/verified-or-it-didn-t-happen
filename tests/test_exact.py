@@ -339,3 +339,11 @@ def test_ring_loading_sixteen_pairs_timing():
     assert r.status in ("no_improvement", "improvement")
     print(f"\nproblem 61, m = 16 with 25 decimals: {took:.1f} s")
     assert took < 60
+
+
+def test_exact_check_in_a_separate_process_gives_the_same_answer_or_gives_up():
+    from voidh.exact import exact_check_limited
+    c = parse_candidate(b'{"pairs": [["0.5", "0.5"]]}', "ring_loading")
+    assert exact_check_limited("ring_loading", c) == exact_check("ring_loading", c)
+    r = exact_check_limited("ring_loading", c, limit=0.01)
+    assert (r.status, r.score) == ("unresolved", None) and "0.01 s" in r.reason

@@ -27,6 +27,10 @@ TIMEOUT = 60 * 60
 MARK = "@@VOIDH_RESULT@@"
 
 
+class GateError(RuntimeError):
+    """Our own set-up failed. Says nothing about the candidate, so it is never scored or saved."""
+
+
 class RepoResult(NamedTuple):
     accepted: bool
     score: object  # float, or None when not accepted
@@ -64,7 +68,7 @@ PLOTTING = ("no_isosceles_100", "no_five_on_sphere_12")
 
 def _check_cell(pid):
     if hashlib.sha256((CELLS / f"{pid}.py").read_bytes()).hexdigest() != FROZEN[pid]["cell_sha256"]:
-        raise RuntimeError(f"{pid}.py: cell SHA-256 does not match prereg/repository_verifiers.json")
+        raise GateError(f"{pid}.py: cell SHA-256 does not match prereg/repository_verifiers.json")
 
 
 def load_cell(pid):
@@ -149,6 +153,8 @@ def _points(name):
 
 
 def _ring(ns, c):
+    if any(u < 0 or v < 0 for u, v in c["pairs"]):
+        return False, None, "negative entry"
     if any(u + v > 1 for u, v in c["pairs"]):
         return False, None, "u + v > 1: the repository code would rescale the pair"
     params = [(0.0, 0.0)] + [(float(u), float(v)) for u, v in c["pairs"]] + [(0.0, 0.0)]
@@ -189,9 +195,9 @@ def repo_check(problem_id, cand, baseline=None, timeout=TIMEOUT):
     no = lambda why: RepoResult(False, None, False, why)
     try:
         c = validate(problem_id, cand)
-        _check_cell(problem_id)
-    except (CandidateError, RuntimeError) as e:
-        return no(getattr(e, "reason", None) or str(e))
+    except CandidateError as e:
+        return no(e.reason)
+    _check_cell(problem_id)
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
         done = subprocess.run([sys.executable, "-m", "voidh.repo_gate"], cwd=ROOT, env=env, capture_output=True,
@@ -201,7 +207,7 @@ def repo_check(problem_id, cand, baseline=None, timeout=TIMEOUT):
         return no(f"no answer within {timeout} s")
     line = next((x for x in reversed(done.stdout.splitlines()) if x.startswith(MARK)), None)
     if line is None:
-        return no("repository run produced no result: " + (done.stderr.strip().splitlines() or ["?"])[-1][:200])
+        raise GateError("repository run produced no result: " + (done.stderr.strip().splitlines() or ["?"])[-1][:200])
     out = json.loads(line[len(MARK):])
     if not out["accepted"]:
         return no(out["reason"])

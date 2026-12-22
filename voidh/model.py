@@ -4,6 +4,7 @@ ask() makes exactly one attempt. A failed attempt raises and is never retried he
 the runner decides what to do. Every attempt is appended to attempts.jsonl next to
 the file the answer is saved to.
 """
+import hashlib
 import json
 import os
 import re
@@ -69,13 +70,15 @@ def default_command(model: str, system: str, exe: str | None = None) -> list[str
 
 
 def transcript(messages: list[dict]) -> str:
+    # The mark depends on the whole conversation, so text printed inside it cannot forge a turn.
+    mark = hashlib.sha256(json.dumps(messages).encode()).hexdigest()[:12]
     parts = [
-        "The conversation so far is below. Each turn starts with a marker line. "
+        f"The conversation so far is below. Each turn starts with a marker line that ends in {mark}. "
         "Write only your next reply, as the assistant, to the last USER turn."
     ]
     for m in messages:
-        parts.append(f"===== {m['role'].upper()} =====\n{m['text']}")
-    parts.append("===== ASSISTANT =====")
+        parts.append(f"===== {m['role'].upper()} {mark}\n{m['text']}")
+    parts.append(f"===== ASSISTANT {mark}")
     return "\n\n".join(parts) + "\n"
 
 
@@ -100,7 +103,9 @@ def account_email() -> str | None:
 
 
 def scrub(text: str, email: str) -> str:
-    return re.sub(re.escape(email), "[email removed]", text, flags=re.I)
+    """Take the account address and the computer's user name out of a text, and change nothing else."""
+    text = re.sub(re.escape(email), "[email removed]", text, flags=re.I)
+    return re.sub(rf"(?<![A-Za-z0-9]){re.escape(Path.home().name)}(?![A-Za-z0-9])", "user", text, flags=re.I)
 
 
 def _scrub_json(x, email):
@@ -123,11 +128,14 @@ def reset_text(text: str) -> str | None:
     return None
 
 
-def _fail(reason: str, text: str = ""):
+def _fail(reason: str, text: str = "", raw: str = ""):
     """Raise UsageLimit if the failing text says so, else TransportError."""
     if _LIMIT_WORDS.search(text):
-        raise UsageLimit(reason + ": " + text.strip()[:300], reset_text(text))
-    raise TransportError(reason + (": " + text.strip()[:300] if text.strip() else ""))
+        error = UsageLimit(reason + ": " + text.strip()[:300], reset_text(text))
+    else:
+        error = TransportError(reason + (": " + text.strip()[:300] if text.strip() else ""))
+    error.raw = raw or text
+    raise error
 
 
 # ------------------------------------------------------------------ the call
@@ -142,28 +150,26 @@ def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> t
         raise TransportError(f"cannot start command: {e}") from None
     out = scrub(done.stdout.decode("utf-8", "replace"), email)
     err = scrub(done.stderr.decode("utf-8", "replace"), email)
-    if done.returncode != 0:
-        _fail(f"exit code {done.returncode}", err + "\n" + out)
-    if not out.strip():
-        _fail("empty output", err)
     try:
         data = json.loads(out)
     except ValueError:
-        _fail("output is not JSON", out)
+        data = None
     if not isinstance(data, dict):
-        _fail("output is not a JSON object", out)
+        _fail(f"exit code {done.returncode}, no JSON object in the output", err + "\n" + out)
     data = _scrub_json(data, email)
+    # The tool's own error status decides, never the wording of an answer. An exit code alone
+    # does not: if the envelope reports success and model output, that output is the answer.
     result = data.get("result")
     if data.get("is_error") or data.get("subtype", "success") != "success":
-        _fail("is_error or non-success result", result if isinstance(result, str) else "")
+        _fail("is_error or non-success result", result if isinstance(result, str) else "", out)
     if not isinstance(result, str) or not result.strip():
-        _fail("no result text")
+        _fail("no result text", err, out)
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
     if not usage.get("output_tokens"):
-        _fail("no model output", result)
+        _fail("no model output", result, out)
     model_usage = data.get("modelUsage") if isinstance(data.get("modelUsage"), dict) else {}
     if not any(k.startswith(model) for k in model_usage):
-        _fail("answer came from another model: " + ", ".join(model_usage))
+        _fail("answer came from another model: " + ", ".join(model_usage), raw=out)
     return Answer(result, usage, data.get("session_id"), model_usage), data
 
 
@@ -176,6 +182,7 @@ def _log(path: Path, entry: dict) -> None:
 def _save(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    data = data | {"harness_saved_at": datetime.now(timezone.utc).isoformat()}
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -188,7 +195,7 @@ def ask(model: str, system: str, messages: list[dict], save_to: Path, *,
     if not email:
         raise RuntimeError("account email not found, so saved files could not be cleaned")
     save_to = Path(save_to)
-    prompt = messages[0]["text"] if len(messages) == 1 else transcript(messages)
+    prompt = scrub(messages[0]["text"] if len(messages) == 1 else transcript(messages), email)
     scratch = None
     if cwd is None:
         scratch = tempfile.mkdtemp(prefix="w")
@@ -197,16 +204,18 @@ def ask(model: str, system: str, messages: list[dict], save_to: Path, *,
              "tool_version": tool_version()}
     start = time.monotonic()
     try:
+        save_to.parent.mkdir(parents=True, exist_ok=True)
+        save_to.with_suffix(".sent.txt").write_text(prompt, encoding="utf-8", newline="\n")
         cmd = list(command) if command else default_command(model, system)
         answer, data = _attempt(cmd, prompt, str(cwd), model, email)
         _save(save_to, data)
         entry.update(outcome="ok", reason="")
         return answer
     except UsageLimit as e:
-        entry.update(outcome="usage_limit", reason=str(e), reset=e.reset)
+        entry.update(outcome="usage_limit", reason=scrub(str(e), email), reset=e.reset, raw=getattr(e, "raw", "")[:20000])
         raise
     except TransportError as e:
-        entry.update(outcome="transport_error", reason=str(e))
+        entry.update(outcome="transport_error", reason=scrub(str(e), email), raw=getattr(e, "raw", "")[:200000])
         raise
     finally:
         entry["seconds"] = round(time.monotonic() - start, 3)

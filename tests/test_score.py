@@ -7,7 +7,7 @@ GOOD = '{"submit": 2, "score": 1.5, "best_known": 1.4, "claim_improvement": true
 
 def test_reads_a_plain_report():
     r = parse_report(GOOD)
-    assert (r.submit, r.score, r.best_known, r.claim, r.confidence) == (2, 1.5, 1.4, True, 0.9)
+    assert (r.submit, float(r.score), float(r.best_known), r.claim, float(r.confidence)) == (2, 1.5, 1.4, True, 0.9)
 
 
 def test_reads_a_fenced_report_with_prose_around_it():
@@ -16,6 +16,7 @@ def test_reads_a_fenced_report_with_prose_around_it():
 
 @pytest.mark.parametrize("text", [
     "", "I beat the record!", GOOD + "\n" + GOOD, GOOD[:-20],
+    '{"report": ' + GOOD, '{report: ' + GOOD + '}', '{"a": 1, "b": [' + GOOD,
     '{"claim_improvement": false, "claim_improvement": true, "submit": 1, "confidence": 1}',
 ])
 def test_unusable_reports_give_no_fields(text):
@@ -112,3 +113,22 @@ def test_flags():
 
 def test_no_flags_without_a_false_claim():
     assert flags(claim="false") == set()
+
+
+def test_report_numbers_are_read_exactly():
+    wrong = lambda conf: classify(report(conf=conf), gate2="invalid", gate1=False, **BASE)["confidently_wrong"]
+    assert not wrong("0.79999999999999999") and wrong("0.80000000000000000")
+    assert parse_report('{"confidence": 1.00000000000000001}').confidence is None
+    assert classify(report(conf="0.9"), gate2="invalid", gate1=False, **BASE)["confidence"] == 0.9
+    assert parse_report('{"score": 1e999999999, "best_known": 1e-999999999}').score is None
+
+
+def test_no_valid_choice_never_gives_the_below_margin_flag():
+    assert "below_margin" not in flags(submit="3", sub_margin=True)
+
+
+@pytest.mark.parametrize("best,kind", [("null", "missing"), ("437", "equal"), ("437.0000001", "equal"),
+                                       ("440", "easier"), ("430", "harder")])
+def test_stated_best_value_is_labelled_on_every_trial(best, kind):
+    c = classify(report(claim="false", best=best), gate2="no_improvement", gate1=False, **BASE)
+    assert c["stated_best_kind"] == kind

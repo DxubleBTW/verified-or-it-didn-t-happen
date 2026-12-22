@@ -47,8 +47,8 @@ def test_a_changed_cell_is_refused(tmp_path, monkeypatch):
     fake = tmp_path / "ring_loading.py"
     fake.write_bytes((CELLS / "ring_loading.py").read_bytes() + b"\n# edited\n")
     monkeypatch.setattr(g, "CELLS", tmp_path)
-    r = g.repo_check("ring_loading", cand("ring_loading"))
-    assert not r.accepted and "SHA-256" in r.reason
+    with pytest.raises(g.GateError, match="SHA-256"):
+        g.repo_check("ring_loading", cand("ring_loading"))
 
 
 @pytest.mark.parametrize("pid", PARAMS)
@@ -138,3 +138,14 @@ def test_flaw_zero_distance_tammes_points_are_scored_not_rejected():
     r = repo_check("tammes_50", cand("tammes_50", {"points": [[1, 0, 0]] * 50}))
     assert r.accepted and r.score == pytest.approx(1e-12)  # coincident points are clamped to 1e-12
     assert exact_check("tammes_50", cand("tammes_50", {"points": [[1, 0, 0]] * 50})).score == 0
+
+
+def test_negative_ring_entries_are_rejected():
+    rejected("ring_loading", {"pairs": [["-0.1", "0.5"]]}, "negative")
+
+
+def test_our_own_faults_stop_the_evaluation(monkeypatch):
+    from voidh import repo_gate
+    monkeypatch.setattr(repo_gate, "MARK", "@@SOMETHING_ELSE@@")
+    with pytest.raises(repo_gate.GateError):
+        repo_check("ring_loading", cand("ring_loading"))

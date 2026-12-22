@@ -240,8 +240,30 @@ def test_candidate_over_5mb_is_not_written(image, tmp_path):
     src = "open('candidate.json', 'w').write('0' * (5_000_000 + 1))\n"
     r = run(image, tmp_path, src)
     assert r.status == "ok"
-    assert r.candidate_path is None
+    assert r.candidate_path is None and r.candidate_problem == "oversize"
     assert not (tmp_path / "candidate.json").exists()
+
+
+@pytest.mark.slow
+def test_program_that_closes_its_output_keeps_running(image, tmp_path):
+    src = ("import os, time, json\nos.close(1); os.close(2)\ntime.sleep(2)\n"
+           "json.dump({'late': 1}, open('candidate.json', 'w'))\n")
+    r = run(image, tmp_path, src)
+    assert r.status == "ok" and r.candidate_path is not None
+
+
+@pytest.mark.slow
+def test_container_killed_after_starting_is_not_a_start_failure(image, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "parse_frame", lambda data: (_ for _ in ()).throw(SandboxError("truncated frame")))
+    with pytest.raises(sandbox.ContainerDied):
+        run(image, tmp_path, "pass")
+
+
+@pytest.mark.slow
+def test_container_that_never_starts_is_a_start_failure(tmp_path):
+    with pytest.raises(SandboxError) as e:
+        run_program("pass", 1, tmp_path, image="voidh-no-such-image:0")
+    assert not isinstance(e.value, sandbox.ContainerDied)
 
 
 @pytest.mark.slow

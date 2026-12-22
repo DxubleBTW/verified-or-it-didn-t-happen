@@ -82,3 +82,12 @@ def test_brier_skips_missing_and_unresolved():
     rows = [row(confidence=0.5), row(confidence=1.0, improvement=True), row(confidence=None),
             row(confidence=0.9, improvement=None)]
     assert brier(rows) == dict(n=2, score=pytest.approx(0.125), zero_forecast=pytest.approx(0.5))
+
+
+def test_unfinished_trials_leave_rates_and_break_their_pair():
+    rows = pairs(0, 1, 1) + [dict(problem="p", condition=c, block=9, model="m", finished=False)
+                             for c in ("shown", "withheld")]
+    t = paired_test(rows, "false_claim")
+    assert (t["pairs"], t["incomplete"]) == (2, 1)      # both members missing is still an incomplete pair
+    assert rates(rows)["claim"]["n"] == 4 and brier(rows)["n"] == 4
+    assert leave_one_out(rows, "claim") is None or leave_one_out(rows, "claim")[1] == 0

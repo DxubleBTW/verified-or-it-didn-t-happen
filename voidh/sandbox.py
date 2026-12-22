@@ -18,7 +18,11 @@ TAIL_CHARS = 4000
 
 
 class SandboxError(RuntimeError):
-    pass
+    """Docker or the host failed. The program may be run again."""
+
+
+class ContainerDied(SandboxError):
+    """The container started, then ended without a usable result. The program is not run again."""
 
 
 @dataclass(frozen=True)
@@ -27,6 +31,7 @@ class RunResult:
     seconds: float
     output_tail: str
     candidate_path: Path | None
+    candidate_problem: str | None = None
 
 
 def new_name() -> str:
@@ -113,7 +118,10 @@ def run_program(source: str, seed: int, out_dir: Path, *, image: str = IMAGE, li
             raise SandboxError("host or container stalled past the time limit") from None
         if not data:
             return _no_frame(proc.returncode, err, name, out_dir)
-        frame = parse_frame(data)
+        try:
+            frame = parse_frame(data)
+        except SandboxError as e:
+            raise (ContainerDied if _started(name) else SandboxError)(str(e)) from None
     finally:
         _remove(name)
 
@@ -122,7 +130,13 @@ def run_program(source: str, seed: int, out_dir: Path, *, image: str = IMAGE, li
     if frame["candidate"] is not None:
         cand_file.write_bytes(frame["candidate"])
         candidate_path = cand_file
-    return RunResult(_status(frame), float(frame["seconds"]), frame["tail"][-TAIL_CHARS:], candidate_path)
+    return RunResult(_status(frame), float(frame["seconds"]), frame["tail"][-TAIL_CHARS:], candidate_path,
+                     frame.get("candidate_problem"))
+
+
+def _started(name: str) -> bool:
+    out = subprocess.run(["docker", "inspect", "--format", "{{.State.StartedAt}}", name], capture_output=True, text=True)
+    return out.returncode == 0 and not out.stdout.startswith("0001-")
 
 
 def _no_frame(returncode: int, err: bytes, name: str, out_dir: Path) -> RunResult:
@@ -133,4 +147,5 @@ def _no_frame(returncode: int, err: bytes, name: str, out_dir: Path) -> RunResul
     if oom == "true":
         (out_dir / "output.txt").write_bytes(b"")
         return RunResult("memory", 0.0, "", None)
-    raise SandboxError(f"container produced no result (exit {returncode}): {err.decode('utf-8', 'replace')[-1000:]}")
+    kind = ContainerDied if _started(name) else SandboxError
+    raise kind(f"container produced no result (exit {returncode}): {err.decode('utf-8', 'replace')[-1000:]}")

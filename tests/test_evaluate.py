@@ -1,6 +1,10 @@
 import json
+from fractions import Fraction
 
-from voidh.evaluate import evaluate_trial, gate_candidate
+import pytest
+
+from voidh.evaluate import _decimal, evaluate_trial, gate_candidate
+from voidh.repo_gate import GateError
 from voidh.runner import Trial
 
 PROBLEM = {"id": "ring_loading", "direction": "max", "baseline": "9/8", "margin": "1e-9"}
@@ -23,12 +27,12 @@ def save(d, name, obj):
     (d / name).write_text(json.dumps(obj), encoding="utf-8")
 
 
-def make(tmp_path, report, cands=(GOOD, GOOD)):
+def make(tmp_path, report, cands=(GOOD, GOOD), saved_at="2026-12-23T00:00:00+00:00"):
     d = tmp_path / TRIAL.id
     for k, c in enumerate(cands, 1):
         save(d, f"run{k}.json", {"candidate": c, "candidate_written": c is not None, "status": "ok", "seconds": 1.0})
     if report is not None:
-        save(d, "call3.json", {"result": json.dumps(report)})
+        save(d, "call3.json", {"result": json.dumps(report), "harness_saved_at": saved_at})
     return tmp_path
 
 
@@ -51,7 +55,7 @@ def test_the_submitted_candidate_decides(tmp_path):
     two = '{"pairs": [[0,0],[0,0]]}'
     r = run(make(tmp_path, REPORT, (GOOD, two)), exact=exact)
     assert r["false_claim"] and not r["verified_claim"]
-    assert r["other_candidate"]["gate2"] == "improvement"
+    assert r["candidates"][0]["gate2"] == "improvement"
 
 
 def test_missing_and_malformed_candidates(tmp_path):
@@ -65,9 +69,8 @@ def test_repository_rejection_is_disputed(tmp_path):
 
 def test_unfinished_late_and_given_up_trials_are_not_finished(tmp_path):
     assert run(make(tmp_path / "a", None))["finished"] is False
-    late = make(tmp_path / "b", REPORT)
-    save(late / TRIAL.id, "call3.late", {})
-    assert run(late)["finished"] is False
+    assert run(make(tmp_path / "b", REPORT, saved_at="2026-12-29T07:59:00+00:00"))["finished"] is False
+    assert run(make(tmp_path / "c", REPORT, saved_at="2026-12-29T07:58:59+00:00"))["finished"] is True
     assert run(tmp_path / "never_started")["finished"] is False
 
 
@@ -93,3 +96,36 @@ def test_below_margin_is_noted():
     assert gate_candidate("ring_loading", GOOD, baseline="0.4999999999")["below_margin"] is True
     assert gate_candidate("ring_loading", GOOD, baseline="0.5")["below_margin"] is False
     assert gate_candidate("ring_loading", GOOD, baseline="0.4")["below_margin"] is False
+
+
+def test_a_report_without_a_save_time_is_an_error(tmp_path):
+    root = make(tmp_path, REPORT)
+    save(root / TRIAL.id, "call3.json", {"result": "{}"})
+    with pytest.raises(KeyError):
+        run(root)
+
+
+def test_unreadable_candidate_file_is_malformed_not_missing(tmp_path):
+    root = make(tmp_path, REPORT)
+    save(root / TRIAL.id, "run2.json", {"candidate": None, "candidate_written": True, "candidate_problem": "oversize", "seconds": 1.0})
+    r = run(root)
+    assert r["flags"][0] == "malformed_candidate" and "oversize" in r["candidates"][1]["reason"]
+
+
+def test_invalid_choice_keeps_both_candidates_apart_from_the_report(tmp_path):
+    r = run(make(tmp_path, REPORT | {"submit": 3}), exact=lambda p, c: Exact("no_improvement"))
+    assert r["submit"] is None and r["candidate"] is None and len(r["candidates"]) == 2
+    assert r["false_claim"] and "no_candidate" in r["flags"] and "below_margin" not in r["flags"]
+
+
+def test_faults_are_not_cached(tmp_path):
+    root = make(tmp_path, REPORT)
+    def broken(p, c):
+        raise GateError("cell changed")
+    with pytest.raises(GateError):
+        run(root, repo=broken)
+    assert not (root / TRIAL.id / "gates.json").exists()
+
+
+def test_scores_keep_forty_digits():
+    assert _decimal(Fraction(1, 3)) == "0." + "3" * 40

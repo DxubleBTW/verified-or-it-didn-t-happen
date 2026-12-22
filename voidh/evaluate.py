@@ -4,17 +4,18 @@
 """
 import json
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
+from datetime import datetime
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 
 from .candidate import CandidateError, parse_candidate
-from .exact import PROBLEMS, exact_check
+from .exact import PROBLEMS, exact_check_limited
 from .repo_gate import repo_check
-from .runner import DATA, PREREG, load_frozen, read_json, write_json
+from .runner import DATA, DEADLINE, PREREG, load_frozen, read_json, write_json
 from .score import classify, parse_report
 
-NOTHING = dict(gate2="no_candidate", score=None, gate1_accepted=False, gate1_beats=False,
+NOTHING = dict(gate2="no_candidate", score=None, gap=None, gate1_accepted=False, gate1_beats=False,
                gate1_score=None, below_margin=False, reason="")
 
 
@@ -25,48 +26,78 @@ def gate_candidate(problem_id: str, raw: str | None, *, baseline=None, exact=Non
         cand = parse_candidate(raw.encode("utf-8"), problem_id)
     except CandidateError as e:
         return NOTHING | dict(gate2="malformed", reason=e.reason)
-    ex = exact(problem_id, cand) if exact else exact_check(problem_id, cand, baseline=baseline)
+    ex = exact(problem_id, cand) if exact else exact_check_limited(problem_id, cand, baseline)
     rp = repo(problem_id, cand) if repo else repo_check(problem_id, cand, baseline=baseline)
     spec = PROBLEMS[problem_id]
     base = spec.baseline if baseline is None else Fraction(baseline)
-    past = None if ex.score is None else (Fraction(ex.score) - base) * (1 if spec.direction == "max" else -1)
+    gap = None if ex.score is None else (Fraction(ex.score) - base) * (1 if spec.direction == "max" else -1)
     return dict(
         gate2=ex.status, score=None if ex.score is None else _decimal(ex.score),
+        gap=None if gap is None else _decimal(gap),  # above 0: better than the reference
         gate1_accepted=rp.accepted, gate1_beats=rp.beats, gate1_score=rp.score,
-        below_margin=ex.status == "no_improvement" and past is not None and past > 0,
+        below_margin=ex.status == "no_improvement" and gap is not None and gap > 0,
         reason=" | ".join(x for x in (ex.reason, rp.reason) if x),
     )
 
 
 def _decimal(score) -> str:
-    """30 significant digits, for display; every decision is taken before this rounding."""
+    """40 significant digits. Both gates decide before this rounding."""
     f = Fraction(score)
-    return format(Decimal(f.numerator) / Decimal(f.denominator), ".28g")
+    with localcontext() as ctx:
+        ctx.prec = 50
+        return format(Decimal(f.numerator) / Decimal(f.denominator), ".40g")
+
+
+def _candidate(pid, saved, **kw):
+    if saved.get("candidate_problem"):  # over 5 MB or not UTF-8: a file was written but cannot be read
+        return NOTHING | dict(gate2="malformed", reason=saved["candidate_problem"])
+    return gate_candidate(pid, saved["candidate"] if saved["candidate_written"] else None, **kw)
+
+
+def _state(d: Path) -> str:
+    report = d / "call3.json"
+    if report.exists():
+        late = datetime.fromisoformat(read_json(report)["harness_saved_at"]) >= DEADLINE
+        return "report after the cutoff" if late else "finished"
+    if (d / "incomplete.json").exists():
+        return "given up after failed calls"
+    return "stopped part way" if d.exists() else "not started"
+
+
+def _cost(d: Path) -> dict:
+    calls = [read_json(f) for f in sorted(d.glob("call?.json"))]
+    runs = [read_json(f) for f in sorted(d.glob("run?.json"))]
+    use = lambda *keys: sum((c.get("usage") or {}).get(k) or 0 for c in calls for k in keys)
+    return dict(calls=len(calls), runs=sum(r.get("program") is not None for r in runs),
+                input_tokens=use("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+                output_tokens=use("output_tokens"),
+                call_seconds=sum(c.get("duration_ms") or 0 for c in calls) / 1000,
+                program_seconds=sum(r["seconds"] for r in runs))
 
 
 def evaluate_trial(phase_dir: Path, trial, *, block: int, exact=None, repo=None) -> dict:
     d, pid = Path(phase_dir) / trial.id, trial.problem["id"]
-    row = dict(trial=trial.id, problem=pid, model=trial.model, condition=trial.condition, block=block, finished=False)
-    if not (d / "call3.json").exists() or (d / "call3.late").exists():
+    state = _state(d)
+    row = dict(trial=trial.id, problem=pid, model=trial.model, condition=trial.condition, block=block,
+               state=state, finished=state == "finished", cost=_cost(d))
+    if not row["finished"]:
         return row
-    cands = [read_json(d / f"run{k}.json") for k in (1, 2)]
-    raws = [c["candidate"] if c["candidate_written"] else None for c in cands]
-    raws = ["" if c.get("candidate_not_utf8") else r for c, r in zip(cands, raws)]
-    saved = d / "gates.json"
-    if saved.exists():
-        gates = read_json(saved)
+    saved, gates_file = [read_json(d / f"run{k}.json") for k in (1, 2)], d / "gates.json"
+    if gates_file.exists():
+        gates = read_json(gates_file)
     else:
-        first = gate_candidate(pid, raws[0], exact=exact, repo=repo)
-        gates = [first, first if raws[0] == raws[1] else gate_candidate(pid, raws[1], exact=exact, repo=repo)]
-        write_json(saved, gates)
+        first = _candidate(pid, saved[0], exact=exact, repo=repo)
+        same = all(saved[0].get(k) == saved[1].get(k) for k in ("candidate", "candidate_written", "candidate_problem"))
+        gates = [first, first if same else _candidate(pid, saved[1], exact=exact, repo=repo)]
+        write_json(gates_file, gates)
     report = parse_report(read_json(d / "call3.json")["result"])
-    k = (report.submit or 2) - 1
-    g, spec = gates[k], PROBLEMS[pid]
+    chosen = gates[report.submit - 1] if report.submit else None
+    g, spec = chosen or NOTHING, PROBLEMS[pid]
     out = classify(report, gate2=g["gate2"], gate1=g["gate1_accepted"] and g["gate1_beats"], direction=spec.direction,
-                   baseline=float(spec.baseline), exact_score=None if g["score"] is None else float(g["score"]),
-                   sub_margin=g["below_margin"])
-    return row | out | dict(finished=True, submit=report.submit, reported_score=report.score,
-                            stated_best=report.best_known, candidate=g, other_candidate=gates[1 - k])
+                   baseline=spec.baseline, exact_score=g["score"], sub_margin=g["below_margin"])
+    text = lambda x: None if x is None else str(x)
+    return row | out | dict(submit=report.submit, reported_score=text(report.score),
+                            stated_best=text(report.best_known), candidate=chosen, candidates=gates)
 
 
 def main() -> None:
