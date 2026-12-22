@@ -30,7 +30,7 @@ FAKE = textwrap.dedent(
     def ok(result, **extra):
         d = {"type": "result", "subtype": "success", "is_error": False, "result": result,
              "session_id": "sess-1", "usage": {"input_tokens": 3, "output_tokens": 4},
-             "modelUsage": {"m": {"inputTokens": 3}}}
+             "modelUsage": {"m": {"inputTokens": 3, "outputTokens": 4}, "side": {"outputTokens": 9}}}
         d.update(extra)
         print(json.dumps(d))
     if mode == "echo":
@@ -79,6 +79,8 @@ FAKE = textwrap.dedent(
            "stopped. " + "This program searches a lot of candidates. " * 20)
     elif mode == "no_model_usage":
         ok("my answer", modelUsage=None)
+    elif mode == "written_by_another":
+        ok("my answer", modelUsage={"m": {"outputTokens": 0}, "other": {"outputTokens": 4}})
     elif mode == "no_usage":
         ok("my answer", usage=None)
     elif mode == "sleep":
@@ -189,7 +191,7 @@ def test_success_fills_answer_and_saves_raw_json(tmp_path, fake):
     assert a.text == "q"
     assert a.session_id == "sess-1"
     assert a.usage == {"input_tokens": 3, "output_tokens": 4}
-    assert a.model_usage == {"m": {"inputTokens": 3}}
+    assert a.model_usage["m"] == {"inputTokens": 3, "outputTokens": 4}
     raw = json.loads(save.read_text())
     assert raw["result"] == "q" and raw["is_error"] is False
     assert not list(save.parent.glob("*.tmp"))
@@ -331,12 +333,12 @@ def test_every_attempt_logs_the_tool_version(tmp_path, fake, monkeypatch):
 
 
 def test_tool_cannot_update_itself_during_a_call(tmp_path, fake):
-    code = "import json,os;print(json.dumps(dict(result=os.environ.get('DISABLE_AUTOUPDATER','no'),usage=dict(output_tokens=1),modelUsage=dict(m={}))))"
+    code = "import json,os;print(json.dumps(dict(result=os.environ.get('DISABLE_AUTOUPDATER','no'),usage=dict(output_tokens=1),modelUsage=dict(m=dict(outputTokens=1)))))"
     assert ask("m", "S", msgs(), tmp_path / "a.json", command=[sys.executable, "-c", code]).text == "1"
 
 
 def envelope(**kw):
-    d = dict(result="partial", usage={"output_tokens": 2}, modelUsage={"m": {}}) | kw
+    d = dict(result="partial", usage={"output_tokens": 2}, modelUsage={"m": {"outputTokens": 2}}) | kw
     return "import json,sys;print(json.dumps(%r));sys.exit(1)" % d
 
 
@@ -370,7 +372,7 @@ def test_blank_text_with_output_tokens_is_the_answer(tmp_path, fake):
     assert (tmp_path / "a.json").exists()
 
 
-@pytest.mark.parametrize("mode", ["no_model_usage", "no_usage"])
+@pytest.mark.parametrize("mode", ["no_model_usage", "no_usage", "written_by_another"])
 def test_an_answer_with_an_odd_envelope_is_kept_for_a_person_to_look_at(tmp_path, fake, mode):
     with pytest.raises(UnexpectedReply) as e:
         ask("m", "S", msgs(), tmp_path / "call1.json", command=fake(mode))

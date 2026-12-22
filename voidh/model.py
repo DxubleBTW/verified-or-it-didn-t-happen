@@ -183,8 +183,11 @@ def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> t
     if tokens == 0 or (tokens is None and not text.strip()):
         _fail("no model output", text or err, out)
     model_usage = data.get("modelUsage") if isinstance(data.get("modelUsage"), dict) else {}
-    if tokens is None or not isinstance(result, str) or not any(k.startswith(model) for k in model_usage):
-        error = UnexpectedReply(f"output tokens {tokens}, models {list(model_usage)}")
+    # The tool makes small side calls to another model, so more than one can be listed. The answer is
+    # the requested model's only if that model accounts for all of the answer's output tokens.
+    own = sum((v or {}).get("outputTokens") or 0 for k, v in model_usage.items() if k.startswith(model))
+    if tokens is None or not isinstance(result, str) or own < tokens:
+        error = UnexpectedReply(f"output tokens {tokens}, of which {own} from {model}; models {list(model_usage)}")
         error.data = data
         raise error
     return Answer(result, usage, data.get("session_id"), model_usage), data

@@ -18,7 +18,7 @@ lost_answers.jsonl (a call was sent and no answer was found on restart) and repe
 program run again because Docker or the host stopped). data/runner.lock keeps two runners apart.
 
 Exit codes: 0 done, deadline or cap reached; 2 refused to start; 73 sandbox or Docker
-failure; 75 usage limit (data/PAUSED.json). 73 and 75 can be resumed by running again.
+failure; 74 outage; 75 usage limit (data/PAUSED.json). 73 to 75 can be resumed by running again.
 """
 import argparse
 import base64
@@ -48,8 +48,10 @@ DEADLINE = datetime(2026, 12, 29, 7, 59, tzinfo=timezone.utc)  # 2026-12-28 23:5
 CAPS = {"main": (120, 360), "pilot": (4, 12)}  # trials, answered calls
 MAX_WORKERS = 4
 MAX_FAILURES = 5
-WAITS = (5, 15, 30, 60)  # seconds between retries of a failed call
+WAITS = (60, 300, 900, 1800)  # seconds between retries of a failed call
+MAX_STREAK = 8  # failed calls in a row, over all workers, that look like an outage and stop the run
 EXIT_OK, EXIT_REFUSED, EXIT_SANDBOX, EXIT_PAUSED = 0, 2, 73, 75
+EXIT_OUTAGE = 74
 
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 
@@ -229,9 +231,11 @@ class Runner:
                  preflight=None):
         self.dir = phase_dir
         self.trials = trials
-        self.ask, self.run_program, self.now, self.sleep = ask, run_program, now, sleep
+        self.ask, self.run_program, self.now = ask, run_program, now
+        self.streak = 0
         self.max_calls, self.preflight = max_calls, preflight
         self.stop = threading.Event()
+        self.sleep = sleep or self.stop.wait  # a stop ends the wait
         self.mutex = threading.Lock()
         self.code, self.message = EXIT_OK, "all trials are done"
         self.answered = len(list(phase_dir.glob("*/call?.json")))
@@ -304,6 +308,8 @@ class Runner:
             try:
                 answer = self.ask(t.model, prompts.SYSTEM, messages, saved)
                 got = True
+                with self.mutex:
+                    self.streak = 0
             except UsageLimit as e:
                 self.fail(t.id, step, "usage_limit", str(e))
                 marker.unlink(missing_ok=True)
@@ -319,6 +325,12 @@ class Runner:
                 self.fail(t.id, step, "transport", str(e))
                 marker.unlink(missing_ok=True)
                 n_failed = self.failures(t.id, step, "transport")
+                with self.mutex:
+                    self.streak += 1
+                    outage = self.streak >= MAX_STREAK
+                if outage:
+                    self.halt(EXIT_OUTAGE, f"{MAX_STREAK} calls in a row failed: network or service outage?")
+                    return None
                 if n_failed < MAX_FAILURES:
                     self.sleep(WAITS[min(n_failed - 1, len(WAITS) - 1)])
                 continue
@@ -432,7 +444,7 @@ class Runner:
 
 
 def run(phase: str, workers: int, *, trials: list[Trial], ask, run_program, data_dir: Path = DATA,
-        preflight=None, now=utcnow, sleep=time.sleep, caps: tuple[int, int] | None = None, alive=pid_alive) -> int:
+        preflight=None, now=utcnow, sleep=None, caps: tuple[int, int] | None = None, alive=pid_alive) -> int:
     max_trials, max_calls = caps or CAPS[phase]
     if not 1 <= workers <= MAX_WORKERS:
         raise Refused(f"workers must be between 1 and {MAX_WORKERS}")

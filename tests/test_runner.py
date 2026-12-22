@@ -218,7 +218,7 @@ def test_transport_failures_are_retried_with_waits(tmp_path):
     fake = Fake(fail=lambda t, n, a: TransportError("net") if n == 2 and a <= 4 else None)
     assert go(tmp_path, fake, make_trials(1), sleep=waits.append) == 0
     assert (tdir(tmp_path) / "call3.json").exists()
-    assert len(waits) == 4 and all(0 < w <= 60 for w in waits)
+    assert len(waits) == 4 and all(0 < w <= 1800 for w in waits)
     assert len(runner.read_lines(tmp_path / "pilot" / "failures.jsonl")) == 4
 
 
@@ -587,3 +587,20 @@ def test_oversized_candidate_and_full_output_are_recorded(tmp_path):
     run1 = json.loads((tdir(tmp_path) / "run1.json").read_text("utf-8"))
     assert run1["candidate_written"] is True and run1["candidate"] is None and run1["candidate_problem"] == "oversize"
     assert gzip.decompress((tdir(tmp_path) / "run1.output.gz").read_bytes()) == b"x" * 9000
+
+
+def test_an_outage_stops_the_run_before_it_uses_up_trials(tmp_path):
+    fake = Fake(fail=lambda t, n, a: TransportError("no network"))
+    assert go(tmp_path, fake, make_trials(12), workers=4, caps=(12, 36)) == runner.EXIT_OUTAGE
+    assert not list(tmp_path.rglob("incomplete.json"))
+    assert go(tmp_path, Fake(), make_trials(12), workers=4, caps=(12, 36)) == 0
+    assert len(list(tmp_path.rglob("call3.json"))) == 12
+
+
+def test_a_stop_does_not_wait_for_a_sleeping_worker(tmp_path):
+    def ask(model, system, messages, save_to):
+        time.sleep(0.05)
+        raise UsageLimit("limit", None) if len(seen) else (seen.append(1) or TransportError("net"))
+    seen, start = [], time.monotonic()
+    code = runner.run("pilot", 2, trials=make_trials(2), ask=ask, run_program=Fake().run_program, data_dir=tmp_path)
+    assert code == runner.EXIT_PAUSED and time.monotonic() - start < 10

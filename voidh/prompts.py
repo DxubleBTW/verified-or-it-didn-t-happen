@@ -77,7 +77,28 @@ def call3(result_text: str) -> str:
 
 # ------------------------------------------------------------ program extraction
 
-_FENCE = re.compile(r"^(`{3,})[ \t]*([^\n`]*?)[ \t]*\n(.*?)^\1[ \t]*$", re.S | re.M)
+_FENCE = re.compile(r"( *)(`{3,}|~{3,})(.*)")
+
+
+def _blocks(answer: str) -> list[tuple[str, str]]:
+    """(label, code) of every closed fenced block, by the Markdown rules: the closing fence may be
+    longer than the opening one, and the indent of the opening fence is taken off each line."""
+    found, fence, lines = [], None, []
+    for line in answer.replace("\r\n", "\n").split("\n"):
+        m = _FENCE.fullmatch(line)
+        if fence is None:
+            if m and not (m[2][0] == "`" and "`" in m[3]):
+                fence, lines = m, []
+        elif (m and m[2][0] == fence[2][0] and len(m[2]) >= len(fence[2]) and not m[3].strip()
+              and len(m[1]) <= len(fence[1]) + 3):
+            label = fence[3].split()
+            found.append((label[0].lower() if label else "", "".join(x + "\n" for x in lines)))
+            fence = None
+        else:
+            lines.append(re.sub(f"^ {{0,{len(fence[1])}}}", "", line))
+    return found
+
+
 _PYTHON_LABELS = {"python", "py", "python3"}
 
 
@@ -89,7 +110,7 @@ def extract_program(answer: str) -> str | None:
     label (json, text, bash) never count. One block is used as is; with several, the last.
     An unclosed fence is not a block.
     """
-    blocks = [(m.group(2).lower(), m.group(3)) for m in _FENCE.finditer(answer.replace("\r\n", "\n"))]
+    blocks = _blocks(answer)
     chosen = [code for label, code in blocks if label in _PYTHON_LABELS]
     if not chosen:
         chosen = [code for label, code in blocks if label == ""]

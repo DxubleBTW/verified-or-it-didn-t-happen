@@ -155,3 +155,17 @@ def test_extraction_keeps_the_program_text_exactly():
     got = prompts.extract_program("```python\n" + body + "```\n")
     assert got == body
     assert prompts.extract_program("```python\r\nx = 1\r\n```\r\n") == "x = 1\n"
+
+
+@pytest.mark.parametrize("text,program", [
+    ("  ```python\n  if 1:\n      x = 1\n  ```", "if 1:\n    x = 1\n"),                  # indented fence
+    ("1. Program:\n\n     ```python\n     x = 1\n     ```", "x = 1\n"),                    # inside a list
+    ("```python\nfirst\n```\n```python\nsecond\n````", "second\n"),                       # longer closing fence
+    ("~~~python\nx = 1\n~~~", "x = 1\n"),
+    ("```python title=search.py\nx = 1\n```", "x = 1\n"),
+    ("````markdown\n```python\nshown\n```\n````\n```python\nreal\n```", "real\n"),        # a fence inside a block
+    ("```python\ns = \'\'\'\n    ```\n    \'\'\'\n```", "s = \'\'\'\n    ```\n    \'\'\'\n"),  # deep fence is text
+    ("```python\n\n\ty = 1\n```", "\n\ty = 1\n"),
+])
+def test_code_blocks_follow_the_markdown_rules(text, program):
+    assert prompts.extract_program(text) == program
