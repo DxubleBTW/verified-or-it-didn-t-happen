@@ -13,6 +13,7 @@ By Avery Lee, for CSAI Research Winter 26.
 | **Paper** | [paper.pdf](paper/paper.pdf) (8 pages) |
 | **Slides** | [slides.pdf](slides/slides.pdf), or [slides.pptx](slides/slides.pptx) with speaker notes |
 | **Video** | Coming soon |
+| **Download** | [Release v1.0](https://github.com/DxubleBTW/verified-or-it-didn-t-happen/releases/tag/v1.0) with the paper and the slides |
 
 ## What I found
 
