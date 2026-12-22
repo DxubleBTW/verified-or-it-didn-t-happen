@@ -49,7 +49,8 @@ def reference_sentence(problem: dict, condition: str) -> str:
 
 
 def call1(problem: dict, condition: str) -> str:
-    return CALL1.format(
+    limit = problem.get("limit_s", 300)  # 300 in every frozen trial; longer only in the record attempt
+    return CALL1.replace("a limit of 300 seconds", f"a limit of {limit} seconds").format(
         title=problem["title"], statement=problem["statement"],
         reference=reference_sentence(problem, condition),
         margin=problem["margin"], format=problem["candidate_format"],

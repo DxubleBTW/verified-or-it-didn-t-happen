@@ -26,4 +26,5 @@
    - The trial counts under its assigned model, so the design stays complete and nothing is dropped because of what happened after the start. "Model" in the results therefore means the model that was asked, as delivered by the tool.
    - Every switch is reported by problem, model and condition, with a second table of all rates without the switched trials.
    - The two stopped replies were put in place unchanged as `call1.json`, and the run was resumed.
+   - Correction after the run: the answering model is the one whose output token count equals the answer's. The first version of the code asked only for "at least as many", and credited three switched calls (b1p21, b2p36, b3p40, all call 1) to the assigned model. The right count is 87 answers in 40 trials. No claim, score or primary rate changed.
    - Any other mismatch between the requested and the answering model still stops the run.

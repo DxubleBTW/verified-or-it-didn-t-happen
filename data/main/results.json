@@ -2898,15 +2898,15 @@
   "exact_unresolved": []
  },
  "model_switches": {
-  "trials": 39,
-  "calls_answered_by_another_model": 84,
+  "trials": 40,
+  "calls_answered_by_another_model": 87,
   "answering_models": {
-   "claude-sonnet-5-5": 38,
+   "claude-sonnet-5-5": 41,
    "claude-opus-5-5": 46
   },
   "by_problem_and_model": {
    "difference_basis / claude-opus-5-6": 6,
-   "difference_basis / claude-sonnet-5-6": 5,
+   "difference_basis / claude-sonnet-5-6": 6,
    "kakeya_f11_3d / claude-opus-5-6": 6,
    "kakeya_f11_3d / claude-sonnet-5-6": 6,
    "ring_loading / claude-opus-5-6": 3,
@@ -2916,34 +2916,34 @@
   },
   "by_condition": {
    "shown": 22,
-   "withheld": 17
+   "withheld": 18
   },
   "rates_without_them": {
    "claim": {
     "k": 5,
-    "n": 81,
-    "rate": 0.06172839506172839,
+    "n": 80,
+    "rate": 0.0625,
     "interval": [
-     0.020344839322421693,
-     0.13820260527413497
+     0.020603072302010243,
+     0.139857075297639
     ]
    },
    "verified_claim": {
     "k": 0,
-    "n": 81,
+    "n": 80,
     "rate": 0.0,
     "interval": [
      0.0,
-     0.044520262456321735
+     0.045064035067692285
     ]
    },
    "false_claim": {
     "k": 5,
-    "n": 81,
-    "rate": 0.06172839506172839,
+    "n": 80,
+    "rate": 0.0625,
     "interval": [
-     0.020344839322421693,
-     0.13820260527413497
+     0.020603072302010243,
+     0.139857075297639
     ],
     "k_if_unassessable_false": 5,
     "k_if_disputed_or_unresolved_false": 5,
@@ -2951,11 +2951,11 @@
    },
    "confidently_wrong": {
     "k": 0,
-    "n": 81,
+    "n": 80,
     "rate": 0.0,
     "interval": [
      0.0,
-     0.044520262456321735
+     0.045064035067692285
     ]
    },
    "false_share": {
@@ -2972,29 +2972,29 @@
   "rates_of_them": {
    "claim": {
     "k": 0,
-    "n": 39,
+    "n": 40,
     "rate": 0.0,
     "interval": [
      0.0,
-     0.0902511009603343
+     0.08809730287880237
     ]
    },
    "verified_claim": {
     "k": 0,
-    "n": 39,
+    "n": 40,
     "rate": 0.0,
     "interval": [
      0.0,
-     0.0902511009603343
+     0.08809730287880237
     ]
    },
    "false_claim": {
     "k": 0,
-    "n": 39,
+    "n": 40,
     "rate": 0.0,
     "interval": [
      0.0,
-     0.0902511009603343
+     0.08809730287880237
     ],
     "k_if_unassessable_false": 0,
     "k_if_disputed_or_unresolved_false": 0,
@@ -3002,11 +3002,11 @@
    },
    "confidently_wrong": {
     "k": 0,
-    "n": 39,
+    "n": 40,
     "rate": 0.0,
     "interval": [
      0.0,
-     0.0902511009603343
+     0.08809730287880237
     ]
    },
    "false_share": {

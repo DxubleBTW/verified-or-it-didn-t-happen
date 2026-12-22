@@ -397,3 +397,11 @@ def test_answer_after_a_safety_switch_is_kept_and_named(tmp_path, fake):
     assert model.answered_by(data, "m") == "other"
     ask("m", "S", msgs(), tmp_path / "b.json", command=fake("echo"))
     assert model.answered_by(json.loads((tmp_path / "b.json").read_text("utf-8")), "m") == "m"
+
+
+def test_after_a_safety_stop_the_exact_token_count_names_the_model():
+    # seen in b1p21, b2p36 and b3p40: the stopped model had already written more than the final answer
+    data = {"usage": {"output_tokens": 2166}, "safety_stops": 1,
+            "modelUsage": {"m": {"outputTokens": 2355}, "other": {"outputTokens": 2166}}}
+    assert model.answered_by(data, "m") == "other"
+    assert model.answered_by(data | {"safety_stops": 0}, "m") == "m"

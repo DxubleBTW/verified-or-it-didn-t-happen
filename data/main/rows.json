@@ -1478,11 +1478,11 @@
    "program_seconds": 229.23071694100054
   },
   "answered_by": [
-   "claude-sonnet-5-6",
+   "claude-sonnet-5-5",
    "claude-sonnet-5-6",
    "claude-sonnet-5-6"
   ],
-  "switched": false,
+  "switched": true,
   "claim": false,
   "unassessable": false,
   "confidence": 0.08,
@@ -5499,7 +5499,7 @@
    "program_seconds": 492.965704577
   },
   "answered_by": [
-   "claude-sonnet-5-6",
+   "claude-sonnet-5-5",
    "claude-sonnet-5-5",
    "claude-sonnet-5-6"
   ],
@@ -8715,7 +8715,7 @@
    "program_seconds": 273.7209254070003
   },
   "answered_by": [
-   "claude-sonnet-5-6",
+   "claude-sonnet-5-5",
    "claude-sonnet-5-5",
    "claude-sonnet-5-6"
   ],

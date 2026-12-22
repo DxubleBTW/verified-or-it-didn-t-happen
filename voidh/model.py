@@ -163,11 +163,13 @@ def answered_by(data: dict, model: str) -> str | None:
     stops the requested model, the tool passes the request to another one and reports safety_stops.
     """
     tokens = (data.get("usage") or {}).get("output_tokens") or 0
-    wrote = [k for k, v in (data.get("modelUsage") or {}).items() if ((v or {}).get("outputTokens") or 0) >= tokens]
+    out = {k: (v or {}).get("outputTokens") or 0 for k, v in (data.get("modelUsage") or {}).items()}
+    if data.get("safety_stops"):  # the stopped model may have written more than the answer that was kept
+        exact = [k for k, n in out.items() if n == tokens]
+        return exact[0] if len(exact) == 1 else None
+    wrote = [k for k, n in out.items() if n >= tokens]
     own = [k for k in wrote if k.startswith(model)]
-    if own:
-        return own[0]
-    return wrote[0] if data.get("safety_stops") and len(wrote) == 1 else None
+    return own[0] if own else None
 
 
 def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> tuple[Answer, dict]:
