@@ -1,0 +1,4 @@
+PREREGISTRATION.md -text
+prereg/** -text
+tests/fixtures/** -text
+third_party/** -text

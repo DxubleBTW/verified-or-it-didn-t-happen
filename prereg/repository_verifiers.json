@@ -1,0 +1,85 @@
+{
+  "source_commit": "8f447457957deac61e28bf1676746f0753b3b2f8",
+  "verifiers": {
+    "kakeya_f11_3d": {
+      "notebook": "experiments/finite_field_kakeya_problem/finite_field_kakeya.ipynb",
+      "cell_index": 5,
+      "cell_sha256": "23cf10c6247e3e25110f4391247f8976dff49c0fb414f21c0899ec5b760847c6",
+      "function": "calculate_score",
+      "input_adapter": "int64 array of distinct points, p=11, d=3",
+      "accepted_when": "finite return value; score = -value"
+    },
+    "difference_basis": {
+      "notebook": "experiments/difference_bases/difference_bases.ipynb",
+      "cell_index": 1,
+      "cell_sha256": "09d0ae46f30326be4abc52dfa9b0f596d70cc6aadc1e19b3946dce6a19a13b8e",
+      "function": "get_score",
+      "input_adapter": "sorted list of distinct integers including 0",
+      "accepted_when": "positive return value; score = value"
+    },
+    "kakeya_needle_128": {
+      "notebook": "experiments/kakeya_needle_2d/kakeya_needle_2d.ipynb",
+      "cell_index": 10,
+      "cell_sha256": "b9dd740ccd8a1375e30e077c34fd3ffc243fc2148e5199f0413fc0944163d3d1",
+      "function": "get_positions_area",
+      "input_adapter": "list of 128 floats",
+      "accepted_when": "error_message is NO_ERROR; score = area"
+    },
+    "square_difference_free": {
+      "notebook": "experiments/furstenberg_sarkozy_problem/furstenberg_sarkozy_problem.ipynb",
+      "cell_index": 1,
+      "cell_sha256": "7555371b63e7f8e59a31c8ad1b2f4202c31fa95d24936ea409b3b5778888728b",
+      "function": "get_score",
+      "input_adapter": "list of distinct residues, m",
+      "accepted_when": "return value > 0; score = value"
+    },
+    "tammes_50": {
+      "notebook": "experiments/tammes_problem/tammes_problem.ipynb",
+      "cell_index": 3,
+      "cell_sha256": "339072f54ce7a794137b021efade37883e78d59dbee5576d450f0fdfc7102308",
+      "function": "get_score",
+      "input_adapter": "50 x 3 float array",
+      "accepted_when": "return value above NEGATIVE_INFINITY; score = value"
+    },
+    "circles_32": {
+      "notebook": "experiments/packing_circles_max_sum_of_radii/packing_circles_max_sum_of_radii.ipynb",
+      "cell_index": 2,
+      "cell_sha256": "6926a924bc3e84bcffcbb78ff96fe27362f00935290af425d88e0e6aa8a4575e",
+      "function": "check_construction",
+      "input_adapter": "float arrays of centres and radii, n=32",
+      "accepted_when": "finite sum_of_radii; score = sum_of_radii"
+    },
+    "turan_tetrahedron": {
+      "notebook": "experiments/hypergraph_turan_tetrahedron/hypergraph_turan_tetrahedron.ipynb",
+      "cell_index": 1,
+      "cell_sha256": "b6de2397b2845be5ba9ab573e95f12ef3feb18ec95cdd775430cb94c3645ebe5",
+      "function": "evaluate_sequences",
+      "input_adapter": "weights divided by their exact sum, then floats; patterns written as the 0/1 sequence of get_hypergraph_from_list",
+      "accepted_when": "remove_k4s must delete nothing, otherwise rejected; score = value"
+    },
+    "no_isosceles_100": {
+      "notebook": "experiments/subsets_of_the_grid_with_no_isosceles_triangles/subsets_of_the_grid_with_no_isosceles_triangles.ipynb",
+      "cell_index": 1,
+      "cell_sha256": "6ae729668c7ba72af6c64adbdcb8f103ae1da7ee785e208fffcbe8b662ef1528",
+      "function": "verify_construction",
+      "input_adapter": "list of distinct integer tuples",
+      "accepted_when": "returns True; score = number of points"
+    },
+    "no_five_on_sphere_12": {
+      "notebook": "experiments/no_5_on_a_sphere/no_5_on_a_sphere.ipynb",
+      "cell_index": 1,
+      "cell_sha256": "1ddff2f4679cba621910afb67e41f70c4fa7abb14af5f9ccb82e53bd78546c37",
+      "function": "verify_3d_construction",
+      "input_adapter": "list of distinct integer tuples",
+      "accepted_when": "returns True; score = number of points"
+    },
+    "ring_loading": {
+      "notebook": "experiments/ring_loading_problem/ring_loading_problem.ipynb",
+      "cell_index": 1,
+      "cell_sha256": "9f76d754f3ce62ca7fce637f7ee1ca4eccfd58419dcc453d5dbc737d2c347c95",
+      "function": "get_score",
+      "input_adapter": "(0,0) added at both ends; rejected before the call if any u+v > 1 exactly",
+      "accepted_when": "return value >= 0; score = value"
+    }
+  }
+}

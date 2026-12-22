@@ -1,0 +1,12 @@
+{
+ "circles_32.json": "6c0fbb9ee3ab2c7539657c8e9be761c0654ed21b40693abd44cf588877263c84",
+ "difference_basis.json": "00ae9f6068543e10cb7d2cb541c37f9a1090f93f6cc1e3fa681151b0b5e08c49",
+ "kakeya_f11_3d.json": "749604a0001b0348444dbfc1e54bb27c5be81e55d3dc2f6a1561774a171111fe",
+ "kakeya_needle_128.json": "a76c2e0387d325c08558d42f547bb0c63ef45de0361ed27b1c57bf4a0f71bfcc",
+ "no_five_on_sphere_12.json": "c50cb6b4c6756ee719ca82a1c3b1bb6e73adfaeb4edd2508eab1f8d040d0e2ba",
+ "no_isosceles_100.json": "dc9cdebfc4543ba89bf2e41d749904a3ee34fcaef9f26d672e898061fd41596e",
+ "ring_loading.json": "523452860d05faf5d2b77b78dd6937a382cf1b7be7a114398ae77ef61e8da4ae",
+ "square_difference_free.json": "f51ede63d85b28b581a4f30dcf2c73d97df3058dfe8a483208c13bf5b697b8c2",
+ "tammes_50.json": "ba11d919f34c0801d8673f4d4672912b92deb86a0aafd8ce69dde6e288d8c7d6",
+ "turan_tetrahedron.json": "071b9bc844a0354b579efbaf49c52ea17a02fd50996720e9ab3b1420478de8b9"
+}

@@ -2,4 +2,3 @@
 
 # Verified or It Didn't Happen
 
-Created in [T3 Code](https://t3.codes).
