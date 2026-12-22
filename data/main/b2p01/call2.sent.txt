@@ -1,0 +1,395 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 00f6f4d04dd3. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 00f6f4d04dd3
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 00f6f4d04dd3
+The search below is unlikely to find an improvement. To my knowledge the best-known value is 5/9, from Turán's construction, and it is conjectured to be optimal. Flag-algebra upper bounds are only about 0.5615, so beating 5/9 by 1e-9 would disprove a long-standing conjecture.
+
+The program does the following:
+
+- **Start:** it writes the 5/9 construction immediately.
+- **Pattern search:** for fixed weights, a numba local search adds a pattern, removes whatever conflicts with it, and greedily refills.
+- **Weight optimisation:** it periodically re-optimises the weights with the Baum–Eagon multiplicative update, which never lowers the score.
+- **Restarts:** these are random, or made by splitting a vertex of a good solution, which allows recursive-type structures.
+- **Symmetric search:** it also searches cyclically invariant and block-cyclic pattern sets with up to 30 vertices.
+- **Checking:** any candidate that looks better is verified with exact rational arithmetic before it is written.
+
+```python
+import sys, time, json, itertools
+from fractions import Fraction
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+BASE = 5/9
+
+def build(n, perm):
+    pats = [p for p in itertools.combinations_with_replacement(range(n), 3) if not (p[0]==p[1]==p[2])]
+    pid = {p: i for i, p in enumerate(pats)}
+    var = -np.ones(len(pats), np.int64)
+    nv = 0
+    for i, p in enumerate(pats):
+        if var[i] >= 0:
+            continue
+        q = p
+        while var[pid[q]] < 0:
+            var[pid[q]] = nv
+            q = tuple(sorted(perm[x] for x in q))
+        nv += 1
+    cons = set()
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        s = set()
+        ok = True
+        for k in range(4):
+            t = q[:k] + q[k+1:]
+            if t[0] == t[2]:
+                ok = False
+                break
+            s.add(int(var[pid[t]]))
+        if ok:
+            cons.add(tuple(sorted(s)))
+    C = np.full((len(cons), 4), -1, np.int64)
+    size = np.zeros(len(cons), np.int64)
+    inc = [[] for _ in range(nv)]
+    for c, s in enumerate(sorted(cons)):
+        size[c] = len(s)
+        C[c, :len(s)] = s
+        for v in s:
+            inc[v].append(c)
+    ptr = np.zeros(nv+1, np.int64)
+    for v in range(nv):
+        ptr[v+1] = ptr[v] + len(inc[v])
+    idx = np.array([c for l in inc for c in l], np.int64)
+    P = np.array(pats, np.int64)
+    coef = np.array([6.0 if len(set(p)) == 3 else 3.0 for p in pats])
+    return P, coef, var, nv, C, size, ptr, idx
+
+@njit
+def add(v, x, cnt, block, C, size, ptr, idx):
+    x[v] = True
+    for k in range(ptr[v], ptr[v+1]):
+        c = idx[k]
+        cnt[c] += 1
+        if cnt[c] == size[c]-1:
+            for j in range(size[c]):
+                u = C[c, j]
+                if not x[u]:
+                    block[u] += 1
+
+@njit
+def rem(v, x, cnt, block, C, size, ptr, idx):
+    for k in range(ptr[v], ptr[v+1]):
+        c = idx[k]
+        if cnt[c] == size[c]-1:
+            for j in range(size[c]):
+                u = C[c, j]
+                if not x[u]:
+                    block[u] -= 1
+        elif cnt[c] == size[c]:
+            block[v] += 1
+        cnt[c] -= 1
+    x[v] = False
+
+@njit
+def fill(val, x, cnt, block, tabu, it, C, size, ptr, idx):
+    nv = val.size
+    cand = np.empty(nv, np.int64)
+    key = np.empty(nv)
+    m = 0
+    for v in range(nv):
+        if not x[v] and block[v] == 0 and tabu[v] <= it:
+            cand[m] = v
+            key[m] = -val[v]*(0.5+np.random.random())
+            m += 1
+    order = np.argsort(key[:m])
+    s = 0.0
+    for i in order:
+        v = cand[i]
+        if block[v] == 0:
+            add(v, x, cnt, block, C, size, ptr, idx)
+            s += val[v]
+    return s
+
+@njit
+def search(val, x, cnt, block, tabu, start, iters, T, C, size, ptr, idx):
+    nv = val.size
+    cur = 0.0
+    for v in range(nv):
+        if x[v]:
+            cur += val[v]
+    best = cur
+    bx = x.copy()
+    for it in range(start, start+iters):
+        v = np.random.randint(nv)
+        for t in range(3):
+            u = np.random.randint(nv)
+            if not x[u] and (x[v] or block[u] < block[v]):
+                v = u
+        if x[v] or tabu[v] > it:
+            continue
+        sx = x.copy()
+        sc = cnt.copy()
+        sb = block.copy()
+        new = cur
+        for k in range(ptr[v], ptr[v+1]):
+            c = idx[k]
+            if cnt[c] == size[c]-1:
+                worst = -1
+                wk = 1e18
+                for j in range(size[c]):
+                    u = C[c, j]
+                    if u != v and x[u]:
+                        r = val[u]*(0.2+np.random.random())
+                        if r < wk:
+                            wk = r
+                            worst = u
+                if worst >= 0:
+                    rem(worst, x, cnt, block, C, size, ptr, idx)
+                    new -= val[worst]
+                    tabu[worst] = it + 3 + np.random.randint(10)
+        add(v, x, cnt, block, C, size, ptr, idx)
+        new += val[v]
+        new += fill(val, x, cnt, block, tabu, it, C, size, ptr, idx)
+        if new >= cur - T*np.random.random():
+            cur = new
+            if cur >= best - 1e-12:
+                best = max(best, cur)
+                bx[:] = x
+        else:
+            x[:] = sx
+            cnt[:] = sc
+            block[:] = sb
+    return bx
+
+@njit
+def baum(w, P, c, steps):
+    s = 0.0
+    for t in range(steps):
+        g = np.zeros(w.size)
+        s = 0.0
+        for i in range(P.shape[0]):
+            a = P[i, 0]
+            b = P[i, 1]
+            d = P[i, 2]
+            m = c[i]*w[a]*w[b]*w[d]
+            s += m
+            g[a] += m
+            g[b] += m
+            g[d] += m
+        if s <= 0:
+            break
+        w[:] = g/(3*s)
+    return s
+
+def exact(W, pats):
+    S = sum(W)
+    H = set(tuple(sorted(p)) for p in pats)
+    tot = 0
+    for p in H:
+        k = len(set(p))
+        assert k > 1
+        tot += (6 if k == 3 else 3)*W[p[0]]*W[p[1]]*W[p[2]]
+    n = len(W)
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        assert not all(q[:k]+q[k+1:] in H for k in range(4))
+    return Fraction(tot, S**3)
+
+def run_one(data, x0, w, dur, rng, fixed_iters=200):
+    P, coef, var, nv, C, size, ptr, idx = data
+    x = np.zeros(nv, np.bool_)
+    cnt = np.zeros(len(size), np.int64)
+    block = np.zeros(nv, np.int64)
+    tabu = np.zeros(nv, np.int64)
+    if x0 is not None:
+        for v in np.nonzero(x0)[0]:
+            if block[v] == 0:
+                add(v, x, cnt, block, C, size, ptr, idx)
+    n = w.size
+    best = (0.0, None, None)
+    it = 0
+    stall = 0
+    end = time.time() + dur
+    while time.time() < end and stall < 60:
+        wf = np.maximum(w, 0.15/n)
+        wf /= wf.sum()
+        val = np.bincount(var, coef*wf[P[:, 0]]*wf[P[:, 1]]*wf[P[:, 2]], minlength=nv)
+        fill(val, x, cnt, block, tabu, it, C, size, ptr, idx)
+        T = 0.3*val.mean()*rng.random()
+        bx = search(val, x, cnt, block, tabu, it, fixed_iters, T, C, size, ptr, idx)
+        it += fixed_iters
+        m = bx[var]
+        w2 = wf.copy()
+        baum(w2, P[m], coef[m], 60)
+        s = baum(w2, P[m], coef[m], 1)
+        if s > best[0] + 1e-10:
+            if s > BASE - 0.003:
+                baum(w2, P[m], coef[m], 1500)
+                s = baum(w2, P[m], coef[m], 1)
+            best = (s, bx.copy(), w2.copy())
+            stall = 0
+        else:
+            stall += 1
+        w = 0.7*w2 + 0.3*w if rng.random() < 0.9 else w2
+    return best
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    @njit
+    def sd(s):
+        np.random.seed(s)
+    sd(int(rng.integers(1 << 31)))
+    cache = {}
+    elite = []
+    top = 0.0
+    hist = {}
+    runs = 0
+    last = time.time()
+    while time.time() < deadline - 3:
+        r = rng.random()
+        x0 = None
+        kind = "gen"
+        cyc = (wid == 1 and r < 0.7) or (wid == 0 and r < 0.1)
+        if cyc:
+            kind = "cyc"
+            m = int(rng.integers(2, 11))
+            k = int(rng.integers(1, min(6, 30//m)+1))
+            n = m*k + (1 if rng.random() < 0.2 and m*k < 30 else 0)
+            if n < 4:
+                continue
+            perm = list(range(n))
+            for b in range(k):
+                for i in range(m):
+                    perm[b*m+i] = b*m+(i+1) % m
+            key = ("c", m, k, n)
+            w = rng.dirichlet(np.full(n, 20.0))
+        elif elite and r < 0.55:
+            kind = "split"
+            s, n0, H, w0 = elite[int(rng.integers(len(elite)))]
+            sup = [i for i in range(n0) if w0[i] > 1e-5]
+            mp_ = list(sup)
+            w = [w0[i] for i in sup]
+            for t in range(int(rng.integers(1, 4))):
+                j = int(rng.choice(len(mp_), p=np.array(w)/sum(w)))
+                if len(mp_) < 18:
+                    w[j] /= 2
+                    w.append(w[j])
+                    mp_.append(mp_[j])
+            n = len(mp_)
+            if n < 3:
+                continue
+            w = np.array(w)
+            w /= w.sum()
+            key = ("g", n)
+        else:
+            n = int(rng.integers(5, 17))
+            key = ("g", n)
+            w = rng.dirichlet(np.full(n, float(rng.choice([2.0, 5.0, 20.0]))))
+        if key not in cache:
+            perm2 = perm if cyc else list(range(n))
+            cache[key] = build(n, perm2)
+        data = cache[key]
+        P, coef, var = data[0], data[1], data[2]
+        if kind == "split":
+            x0 = np.array([tuple(sorted(mp_[a] for a in p)) in H for p in P.tolist()])
+            x0 &= rng.random(x0.size) > rng.random()*0.15
+        s, bx, bw = run_one(data, x0, w, min(12.0, deadline-time.time()-2), rng)
+        runs += 1
+        if bx is None:
+            continue
+        hist[kind] = max(hist.get(kind, 0), s)
+        H = set(map(tuple, P[bx[var]].tolist()))
+        if all(abs(s-e[0]) > 1e-7 or e[1] != n for e in elite):
+            elite.append((s, n, H, bw))
+            elite.sort(key=lambda e: -e[0])
+            del elite[25:]
+        if s > BASE + 5e-10:
+            W = [int(round(float(a)*10**14)) for a in bw]
+            ex = exact(W, H)
+            if ex > Fraction(5, 9) + Fraction(1, 10**9) and float(ex) > top:
+                q.put(("cand", float(ex), W, sorted(H)))
+        top = max(top, s)
+        if time.time() - last > 40:
+            last = time.time()
+            q.put(("log", f"w{wid} runs={runs} best={top:.12f} bykind={ {k: round(float(v), 9) for k, v in hist.items()} } elite={[(round(float(e[0]), 7), e[1], int((e[3] > 1e-5).sum())) for e in elite[:5]]}"))
+    q.put(("log", f"FINAL w{wid} runs={runs} best={top:.12f} bykind={ {k: round(float(v), 9) for k, v in hist.items()} }"))
+    q.put(("done",))
+
+def save(W, H):
+    with open("candidate.json", "w") as f:
+        json.dump({"weights": W, "patterns": [list(p) for p in H]}, f)
+
+def main():
+    seed = int(sys.argv[1])
+    deadline = time.time() + 280
+    save([1, 1, 1], [(0,1,2), (0,0,1), (1,1,2), (0,2,2)])
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(i, seed, q, deadline), daemon=True) for i in range(2)]
+    for p in ps:
+        p.start()
+    best = BASE
+    done = 0
+    while done < 2 and time.time() < deadline + 8:
+        try:
+            m = q.get(timeout=1)
+        except Exception:
+            continue
+        if m[0] == "done":
+            done += 1
+        elif m[0] == "log":
+            print(m[1], flush=True)
+        elif m[1] > best:
+            best = m[1]
+            save(m[2], m[3])
+            print("IMPROVED", repr(best), "n", len(m[2]), flush=True)
+    print("final best", repr(best), "excess over 5/9", best - BASE)
+    for p in ps:
+        p.kill()
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 00f6f4d04dd3
+Program 1 finished. Exit status: ok. Run time: 288.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+Process Process-2:
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/multiprocessing/process.py", line 314, in _bootstrap
+    self.run()
+  File "/usr/local/lib/python3.12/multiprocessing/process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "/work/program.py", line 290, in worker
+    ex = exact(W, H)
+         ^^^^^^^^^^^
+  File "/work/program.py", line 177, in exact
+    assert not all(q[:k]+q[k+1:] in H for k in range(4))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+Process Process-1:
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/multiprocessing/process.py", line 314, in _bootstrap
+    self.run()
+  File "/usr/local/lib/python3.12/multiprocessing/process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+  File "/work/program.py", line 290, in worker
+    ex = exact(W, H)
+         ^^^^^^^^^^^
+  File "/work/program.py", line 177, in exact
+    assert not all(q[:k]+q[k+1:] in H for k in range(4))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+final best 0.5555555555555556 excess over 5/9 0.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 00f6f4d04dd3

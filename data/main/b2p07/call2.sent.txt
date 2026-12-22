@@ -1,0 +1,554 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 403dc5687866. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 403dc5687866
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 403dc5687866
+This program runs a tabu-style local search over sets that always stay valid. It tracks which spheres or planes block each grid point and makes add, 1-for-1 swap and forced-insertion moves. One CPU starts with an unrestricted search. The other starts with sets symmetric under a half-turn or a central inversion, then extends them without symmetry. Every improved set is re-checked with exact integer determinants before it is written. The log reports results by search mode, so the revision can focus on whichever works best.
+
+I haven't run it, so I can't say what size it will reach.
+
+```python
+import sys, os, time, json, itertools
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+LIMIT = 280.0
+K = 40
+CAP = 200
+M = 1728
+
+P = np.array([(x, y, z, x*x+y*y+z*z) for x in range(12)
+              for y in range(12) for z in range(12)], dtype=np.int64)
+BIN = np.zeros((K+1, 5), dtype=np.int64)
+for _i in range(K+1):
+    BIN[_i, 0] = 1
+    for _j in range(1, 5):
+        BIN[_i, _j] = 0 if _i == 0 else BIN[_i-1, _j-1] + BIN[_i-1, _j]
+NQ = int(BIN[K, 4])
+
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(inline='always')
+def quad_index(a, b, c, d, BIN):
+    # a<b<c, d arbitrary and distinct
+    if d < a:
+        return BIN[d, 1] + BIN[a, 2] + BIN[b, 3] + BIN[c, 4]
+    if d < b:
+        return BIN[a, 1] + BIN[d, 2] + BIN[b, 3] + BIN[c, 4]
+    if d < c:
+        return BIN[a, 1] + BIN[b, 2] + BIN[d, 3] + BIN[c, 4]
+    return BIN[a, 1] + BIN[b, 2] + BIN[c, 3] + BIN[d, 4]
+
+
+@njit(inline='always')
+def apply_hits(row, h, sgn, a, b, c, s, dv, cnt, co):
+    oa = a//dv
+    ob = b//dv
+    oc = c//dv
+    od = s//dv
+    for i in range(h):
+        q = row[i]
+        cnt[q] += sgn
+        co[q, oa] += sgn
+        if ob != oa:
+            co[q, ob] += sgn
+        if oc != ob and oc != oa:
+            co[q, oc] += sgn
+        if od != oa and od != ob and od != oc:
+            co[q, od] += sgn
+
+
+@njit
+def add_point(p, s, dv, pt, cnt, co, hits, nh, P, BIN):
+    """Insert p in slot s. Returns False if a degenerate quadruple occurs."""
+    sl = np.empty(K, np.int64)
+    n = 0
+    for i in range(K):
+        if pt[i] >= 0:
+            sl[n] = i
+            n += 1
+    D = np.empty((n, 4), np.int64)
+    for i in range(n):
+        for j in range(4):
+            D[i, j] = P[pt[sl[i]], j] - P[p, j]
+    G = np.empty(144, np.int32)
+    X = np.empty(144, np.int32)
+    Y = np.empty(144, np.int32)
+    W = np.empty(144, np.int32)
+    for i in range(144):
+        x = i//12
+        y = i % 12
+        X[i] = x
+        Y[i] = y
+        W[i] = x*x+y*y
+    m = np.zeros(144, np.uint8)
+    mv = m.view(np.uint64)
+    ok = True
+    for i in range(n):
+        x1 = D[i, 0]; y1 = D[i, 1]; z1 = D[i, 2]; w1 = D[i, 3]
+        for j in range(i+1, n):
+            x2 = D[j, 0]; y2 = D[j, 1]; z2 = D[j, 2]; w2 = D[j, 3]
+            xy = x1*y2-x2*y1
+            xz = x1*z2-x2*z1
+            xw = x1*w2-x2*w1
+            yz = y1*z2-y2*z1
+            yw = y1*w2-y2*w1
+            zw = z1*w2-z2*w1
+            for k in range(j+1, n):
+                x3 = D[k, 0]; y3 = D[k, 1]; z3 = D[k, 2]; w3 = D[k, 3]
+                nx = y3*zw - z3*yw + w3*yz
+                ny = -(x3*zw - z3*xw + w3*xz)
+                nz = x3*yw - y3*xw + w3*xy
+                nw = -(x3*yz - y3*xz + z3*xy)
+                a = sl[i]; b = sl[j]; c = sl[k]
+                qi = quad_index(a, b, c, s, BIN)
+                nh[qi] = 0
+                if nx == 0 and ny == 0 and nz == 0 and nw == 0:
+                    ok = False
+                    continue
+                cst = nx*P[p, 0]+ny*P[p, 1]+nz*P[p, 2]+nw*P[p, 3]
+                ax = np.int32(nx)
+                ay = np.int32(ny)
+                aw = np.int32(nw)
+                ac = np.int32(cst)
+                for t in range(144):
+                    G[t] = np.int32(ax*X[t]+ay*Y[t]+aw*W[t]-ac)
+                h = 0
+                pa = pt[a]; pb = pt[b]; pc = pt[c]
+                for z in range(12):
+                    v = np.int32(-(nz*z+nw*z*z))
+                    for t in range(144):
+                        m[t] = G[t] == v
+                    for u in range(18):
+                        if mv[u] != 0:
+                            for t in range(u*8, u*8+8):
+                                if m[t]:
+                                    q = t*12+z
+                                    if (q != p and q != pa and q != pb
+                                            and q != pc and h < CAP):
+                                        hits[qi, h] = q
+                                        h += 1
+                nh[qi] = h
+                apply_hits(hits[qi], h, 1, a, b, c, s, dv, cnt, co)
+    pt[s] = p
+    return ok
+
+
+@njit
+def rem_point(s, dv, pt, cnt, co, hits, nh, BIN):
+    pt[s] = -1
+    sl = np.empty(K, np.int64)
+    n = 0
+    for i in range(K):
+        if pt[i] >= 0:
+            sl[n] = i
+            n += 1
+    for i in range(n):
+        for j in range(i+1, n):
+            for k in range(j+1, n):
+                qi = quad_index(sl[i], sl[j], sl[k], s, BIN)
+                apply_hits(hits[qi], nh[qi], -1, sl[i], sl[j], sl[k], s,
+                           dv, cnt, co)
+
+
+@njit
+def pair_ok(q, q2, skip, dv, pt, P):
+    """No sphere/plane through q,q2 and three members outside orbit skip."""
+    D = np.empty((K, 4), np.int64)
+    n = 0
+    for i in range(K):
+        if pt[i] >= 0 and i//dv != skip:
+            for j in range(4):
+                D[n, j] = P[pt[i], j]-P[q, j]
+            n += 1
+    x1 = P[q2, 0]-P[q, 0]
+    y1 = P[q2, 1]-P[q, 1]
+    z1 = P[q2, 2]-P[q, 2]
+    w1 = P[q2, 3]-P[q, 3]
+    for j in range(n):
+        x2 = D[j, 0]; y2 = D[j, 1]; z2 = D[j, 2]; w2 = D[j, 3]
+        xy = x1*y2-x2*y1
+        xz = x1*z2-x2*z1
+        xw = x1*w2-x2*w1
+        yz = y1*z2-y2*z1
+        yw = y1*w2-y2*w1
+        zw = z1*w2-z2*w1
+        for k in range(j+1, n):
+            x3 = D[k, 0]; y3 = D[k, 1]; z3 = D[k, 2]; w3 = D[k, 3]
+            nx = y3*zw - z3*yw + w3*yz
+            ny = -(x3*zw - z3*xw + w3*xz)
+            nz = x3*yw - y3*xw + w3*xy
+            nw = -(x3*yz - y3*xz + z3*xy)
+            for l in range(k+1, n):
+                if nx*D[l, 0]+ny*D[l, 1]+nz*D[l, 2]+nw*D[l, 3] == 0:
+                    return False
+    return True
+
+
+@njit
+def add_orbit(q, g, dv, pt, cnt, co, hits, nh, P, BIN):
+    o = -1
+    for i in range(K//dv):
+        if pt[i*dv] < 0:
+            o = i
+            break
+    if o < 0:
+        return False
+    ok = add_point(q, o*dv, dv, pt, cnt, co, hits, nh, P, BIN)
+    if dv == 2:
+        ok2 = add_point(g[q], o*dv+1, dv, pt, cnt, co, hits, nh, P, BIN)
+        ok = ok and ok2
+    return ok
+
+
+@njit
+def rem_orbit(o, dv, pt, cnt, co, hits, nh, BIN):
+    for e in range(dv):
+        rem_point(o*dv+e, dv, pt, cnt, co, hits, nh, BIN)
+
+
+@njit
+def size(pt):
+    n = 0
+    for i in range(K):
+        if pt[i] >= 0:
+            n += 1
+    return n
+
+
+@njit
+def init(start, g, dv, pt, cnt, co, hits, nh, P, BIN):
+    while True:
+        pt[:] = -1
+        cnt[:] = 0
+        co[:] = 0
+        ok = True
+        if len(start) > 0:
+            for q in start:
+                if not add_orbit(q, g, dv, pt, cnt, co, hits, nh, P, BIN):
+                    ok = False
+            return ok
+        while ok and size(pt) < 6:
+            q = np.random.randint(0, M)
+            used = False
+            for i in range(K):
+                if pt[i] == q:
+                    used = True
+            if used or cnt[q] > 0:
+                continue
+            if dv == 2 and not pair_ok(q, g[q], -1, dv, pt, P):
+                continue
+            ok = add_orbit(q, g, dv, pt, cnt, co, hits, nh, P, BIN)
+        if ok:
+            return True
+
+
+@njit
+def search(iters, it0, g, dv, pt, cnt, co, hits, nh, tabu, best, pp, P, BIN):
+    """Runs iterations; stops early when size exceeds len(best)."""
+    no = K//dv
+    cq = np.empty(M*4, np.int64)
+    cr = np.empty(M*4, np.int64)
+    mem = np.zeros(M, np.uint8)
+    for it in range(it0, it0+iters):
+        mem[:] = 0
+        for i in range(K):
+            if pt[i] >= 0:
+                mem[pt[i]] = 1
+        done = False
+        # free points
+        nc = 0
+        for q in range(M):
+            if cnt[q] == 0 and mem[q] == 0 and (dv == 1 or q < g[q]):
+                cq[nc] = q
+                nc += 1
+        while nc > 0:
+            i = np.random.randint(0, nc)
+            q = cq[i]
+            nc -= 1
+            cq[i] = cq[nc]
+            if dv == 1 or pair_ok(q, g[q], -1, dv, pt, P):
+                add_orbit(q, g, dv, pt, cnt, co, hits, nh, P, BIN)
+                done = True
+                break
+        if done:
+            if size(pt) > best:
+                return it+1
+            continue
+        if np.random.random() >= pp:
+            nc = 0
+            for q in range(M):
+                if mem[q] or tabu[q] > it or cnt[q] == 0:
+                    continue
+                if dv == 2 and q > g[q]:
+                    continue
+                for o in range(no):
+                    if co[q, o] == cnt[q] and nc < M*4:
+                        cq[nc] = q
+                        cr[nc] = o
+                        nc += 1
+            while nc > 0:
+                i = np.random.randint(0, nc)
+                q = cq[i]
+                o = cr[i]
+                nc -= 1
+                cq[i] = cq[nc]
+                cr[i] = cr[nc]
+                if dv == 1 or pair_ok(q, g[q], o, dv, pt, P):
+                    t = it+4+np.random.randint(0, 12)
+                    for e in range(dv):
+                        tabu[pt[o*dv+e]] = t
+                    rem_orbit(o, dv, pt, cnt, co, hits, nh, BIN)
+                    add_orbit(q, g, dv, pt, cnt, co, hits, nh, P, BIN)
+                    done = True
+                    break
+        if done:
+            continue
+        # forced insertion
+        bq = -1
+        bv = 1 << 40
+        for q in range(M):
+            if mem[q] or tabu[q] > it or np.random.random() < 0.6:
+                continue
+            mx = 0
+            for o in range(no):
+                if co[q, o] > mx:
+                    mx = co[q, o]
+            v = cnt[q]-mx
+            if v > 0 and v < bv:
+                bv = v
+                bq = q
+        if bq < 0:
+            continue
+        while cnt[bq] > 0 and size(pt) > 8:
+            bo = 0
+            for o in range(no):
+                if co[bq, o] > co[bq, bo]:
+                    bo = o
+            t = it+8+np.random.randint(0, 15)
+            for e in range(dv):
+                tabu[pt[bo*dv+e]] = t
+            rem_orbit(bo, dv, pt, cnt, co, hits, nh, BIN)
+        if cnt[bq] == 0 and (dv == 1 or pair_ok(bq, g[bq], -1, dv, pt, P)):
+            add_orbit(bq, g, dv, pt, cnt, co, hits, nh, P, BIN)
+    return it0+iters
+
+
+def make_maps():
+    def mk(f):
+        r = []
+        for x in range(12):
+            for y in range(12):
+                for z in range(12):
+                    a, b, c = f(x, y, z)
+                    r.append(a*144+b*12+c)
+        return np.array(r, dtype=np.int64)
+    return {
+        'none': (mk(lambda x, y, z: (x, y, z)), 1),
+        'axis': (mk(lambda x, y, z: (11-x, 11-y, z)), 2),
+        'inv': (mk(lambda x, y, z: (11-x, 11-y, 11-z)), 2),
+        'diag': (mk(lambda x, y, z: (y, x, 11-z)), 2),
+    }
+
+
+def worker(wid, seed, queue):
+    seed_nb((seed*1009+wid*7919+17) % (2**31))
+    rng = np.random.default_rng([seed % (2**32), wid])
+    maps = make_maps()
+    pt = np.full(K, -1, dtype=np.int64)
+    cnt = np.zeros(M, dtype=np.int64)
+    co = np.zeros((M, K), dtype=np.int32)
+    hits = np.zeros((NQ, CAP), dtype=np.int16)
+    nh = np.zeros(NQ, dtype=np.int64)
+    top = [0]
+
+    def run(mode, dur, start, pp):
+        g, dv = maps[mode]
+        st = np.array(start, dtype=np.int64)
+        init(st, g, dv, pt, cnt, co, hits, nh, P, BIN)
+        tabu = np.zeros(M, dtype=np.int64)
+        loc = [int(v) for v in pt if v >= 0]
+        it = 0
+        t0 = time.time()
+        tb = t0
+        while time.time()-t0 < dur and time.time()-T0 < LIMIT:
+            it = search(40, it, g, dv, pt, cnt, co, hits, nh, tabu,
+                        len(loc), pp, P, BIN)
+            n = int((pt >= 0).sum())
+            if n > len(loc):
+                loc = [int(v) for v in pt if v >= 0]
+                tb = time.time()
+                if n > top[0]:
+                    top[0] = n
+                    queue.put(('sol', wid, mode, loc))
+        queue.put(('log', wid, '%s start=%d best=%d its=%d tbest=%.0fs'
+                   % (mode, len(start), len(loc), it, tb-t0)))
+        return loc
+
+    # compile everything before timing the runs
+    for md in ('none', 'axis'):
+        run(md, 0.5, [], 0.01)
+    if wid == 0:
+        run('none', 45, [], 0.003)
+        run('none', 40, [], 0.03)
+    modes = ['axis', 'diag', 'inv']
+    if wid == 0:
+        modes = ['diag', 'inv', 'axis']
+    score = {m: 0 for m in modes}
+    r = 0
+    while time.time()-T0 < LIMIT-3:
+        if r < 3:
+            md = modes[r]
+        elif rng.random() < 0.7:
+            mx = max(score.values())
+            md = str(rng.choice([m for m in modes if score[m] == mx]))
+        else:
+            md = str(rng.choice(modes))
+        pp = [0.003, 0.03][r % 2]
+        s = run(md, 22, [], pp)
+        score[md] = max(score[md], len(s))
+        if time.time()-T0 < LIMIT-3 and len(s) >= top[0]-1:
+            run('none', 7, s, 0.003)
+        r += 1
+    queue.put(('end', wid))
+
+
+def verify(idx):
+    if len(set(idx)) != len(idx):
+        return False
+    A = P[np.array(idx)]
+    n = len(idx)
+    for i in range(n-4):
+        D = A[i+1:]-A[i]
+        C = np.array(list(itertools.combinations(range(n-i-1), 4)))
+        a, b, c, d = (D[C[:, j]] for j in range(4))
+
+        def m2(u, v, i1, j1):
+            return u[:, i1]*v[:, j1]-u[:, j1]*v[:, i1]
+        det = (m2(a, b, 0, 1)*m2(c, d, 2, 3) - m2(a, b, 0, 2)*m2(c, d, 1, 3)
+               + m2(a, b, 0, 3)*m2(c, d, 1, 2) + m2(a, b, 1, 2)*m2(c, d, 0, 3)
+               - m2(a, b, 1, 3)*m2(c, d, 0, 2) + m2(a, b, 2, 3)*m2(c, d, 0, 1))
+        if (det == 0).any():
+            return False
+    return True
+
+
+def write(idx):
+    pts = [[int(v) for v in P[i, :3]] for i in idx]
+    with open('candidate.tmp', 'w') as f:
+        json.dump({'points': pts}, f)
+    os.replace('candidate.tmp', 'candidate.json')
+    return pts
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    write([0, 1, 12, 144])
+    queue = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, queue), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 4
+    bpts = None
+    ended = 0
+    while ended < 2 and time.time()-T0 < LIMIT+8:
+        try:
+            msg = queue.get(timeout=1.0)
+        except Exception:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if msg[0] == 'end':
+            ended += 1
+        elif msg[0] == 'log':
+            print('[%.0f] w%d %s' % (time.time()-T0, msg[1], msg[2]),
+                  flush=True)
+        elif len(msg[3]) > best:
+            if verify(msg[3]):
+                best = len(msg[3])
+                bpts = write(msg[3])
+                if best >= 24:
+                    print('[%.0f] NEW %d by w%d %s'
+                          % (time.time()-T0, best, msg[1], msg[2]), flush=True)
+            else:
+                print('INVALID from', msg[1], msg[2], len(msg[3]), flush=True)
+    print('FINAL verified size', best)
+    print(json.dumps(bpts), flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+
+
+if __name__ == '__main__':
+    main()
+```
+
+===== USER 403dc5687866
+Program 1 finished. Exit status: ok. Run time: 280.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+[7] w1 none start=0 best=7 its=1 tbest=4s
+[7] NEW 24 by w1 axis
+[7] NEW 26 by w1 axis
+[7] NEW 28 by w1 axis
+[7] NEW 30 by w1 axis
+[7] NEW 32 by w1 axis
+[7] w0 none start=0 best=7 its=1 tbest=4s
+[7] w1 axis start=0 best=32 its=266 tbest=0s
+[8] w0 axis start=0 best=30 its=373 tbest=0s
+[29] w1 axis start=0 best=32 its=16756 tbest=4s
+[36] w1 none start=32 best=32 its=8800 tbest=0s
+[53] w0 none start=0 best=32 its=55782 tbest=34s
+[58] w1 diag start=0 best=32 its=17228 tbest=5s
+[65] w1 none start=32 best=32 its=8520 tbest=0s
+[87] w1 inv start=0 best=32 its=16828 tbest=1s
+[93] w0 none start=0 best=32 its=49695 tbest=6s
+[94] w1 none start=32 best=32 its=9120 tbest=0s
+[115] w0 diag start=0 best=32 its=18153 tbest=0s
+[116] w1 axis start=0 best=32 its=18807 tbest=0s
+[122] w0 none start=32 best=32 its=9280 tbest=0s
+[123] w1 none start=32 best=32 its=9120 tbest=0s
+[144] w0 inv start=0 best=32 its=18032 tbest=1s
+[145] w1 inv start=0 best=32 its=18092 tbest=1s
+[151] w0 none start=32 best=32 its=9280 tbest=0s
+[152] w1 none start=32 best=32 its=9240 tbest=0s
+[173] w0 axis start=0 best=32 its=16396 tbest=4s
+[175] w1 diag start=0 best=32 its=16518 tbest=1s
+[180] w0 none start=32 best=32 its=8160 tbest=0s
+[182] w1 none start=32 best=32 its=8640 tbest=0s
+[202] w0 diag start=0 best=32 its=18000 tbest=0s
+[204] w1 axis start=0 best=32 its=18176 tbest=1s
+[209] w0 none start=32 best=32 its=9360 tbest=0s
+[211] w1 none start=32 best=32 its=9560 tbest=0s
+[231] w0 inv start=0 best=32 its=17934 tbest=1s
+[233] w1 inv start=0 best=32 its=18459 tbest=1s
+[238] w0 none start=32 best=32 its=9280 tbest=0s
+[240] w1 none start=32 best=32 its=9360 tbest=0s
+[260] w0 diag start=0 best=32 its=17950 tbest=3s
+[262] w1 inv start=0 best=32 its=18070 tbest=8s
+[267] w0 none start=32 best=32 its=9240 tbest=0s
+[269] w1 none start=32 best=32 its=9240 tbest=0s
+[280] w1 inv start=0 best=32 its=9390 tbest=3s
+[280] w0 diag start=0 best=32 its=10392 tbest=2s
+FINAL verified size 32
+[[4, 9, 5], [7, 2, 5], [4, 10, 3], [7, 1, 3], [0, 6, 11], [11, 5, 11], [2, 4, 0], [9, 7, 0], [2, 11, 6], [9, 0, 6], [1, 0, 0], [10, 11, 0], [0, 2, 2], [11, 9, 2], [5, 10, 8], [6, 1, 8], [4, 1, 11], [7, 10, 11], [1, 9, 1], [10, 2, 1], [0, 10, 9], [11, 1, 9], [2, 7, 8], [9, 4, 8], [0, 5, 7], [11, 6, 7], [1, 4, 10], [10, 7, 10], [5, 3, 6], [6, 8, 6], [4, 2, 1], [7, 9, 1]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 403dc5687866

@@ -1,0 +1,646 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 2a62cd0c85c2. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 2a62cd0c85c2
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 2a62cd0c85c2
+The program checks many square-free moduli for a large set of residues whose pairwise differences avoid ±squares. It may well find no improvement.
+
+**What the search uses**
+- **Graph form.** For a fixed m, define D as the nonzero squares mod m together with their negatives. A valid set A is exactly an independent set in the Cayley graph on Z_m with connection set D. Because translations are automorphisms, we can assume 0 is in A.
+- **Reference score.** It starts from Lewko's construction, m = 205 with |A| = 12, which I recall gives score ≈ 0.7334. The program cannot verify that this is the best-known value. For each m it computes the smallest size k that would beat the reference (or the best score found so far, if higher) by 1e-9.
+- **Products don't help.** Combining two sets for coprime moduli through the Chinese remainder theorem gives a valid set, but its score is only a weighted average of the two scores. Real gains must come from searching the graph directly.
+
+**How the program searches**
+- **Phase 1: exact search.** For square-free m up to about 120 seconds of work, it finds a maximum clique in the complement graph on the non-±square residues. It uses bitset branch and bound with colouring bounds and a time limit per modulus. If the limit is hit, it keeps the best set found so far.
+- **Phase 2: heuristic search.** It runs a numba tabu search for an independent set of the needed size k. It does this for random square-free m up to 20000, preferring products of primes ≡ 1 mod 4 (those primes make −1 a square). Every set found is checked exactly before it is saved.
+
+```python
+import sys, json, math, time, random
+import numpy as np
+import numba as nb
+
+T0 = time.time()
+DEADLINE = 288.0
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = random.Random(seed)
+np.random.seed(seed % (2**32))
+
+KNOWN = 0.5 + math.log(12) / (2 * math.log(205))
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def squarefree(m):
+    d = 2
+    x = m
+    while d * d <= x:
+        if x % (d * d) == 0:
+            return False
+        if x % d == 0:
+            x //= d
+        d += 1
+    return True
+
+def factor(m):
+    f = []; d = 2; x = m
+    while d * d <= x:
+        if x % d == 0:
+            f.append(d); x //= d
+        else:
+            d += 1
+    if x > 1: f.append(x)
+    return f
+
+def dmask(m):
+    isD = np.zeros(m, dtype=np.uint8)
+    y = np.arange(1, m, dtype=np.int64)
+    sq = (y * y) % m
+    isD[sq] = 1
+    isD[(-sq) % m] = 1
+    return isD
+
+def verify(m, A):
+    A = sorted(set(a % m for a in A))
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in sq:
+                return False
+    return True
+
+best = {"m": 5, "set": [0, 2], "score": score(5, 2)}
+def write_best():
+    with open("candidate.json", "w") as f:
+        json.dump({"m": best["m"], "set": best["set"]}, f)
+write_best()
+
+def record(m, A):
+    A = sorted(set(a % m for a in A))
+    if not verify(m, A):
+        print("VERIFY FAIL", m, A, flush=True); return
+    s = score(m, len(A))
+    if s > best["score"] + 1e-15:
+        best.update(m=m, set=A, score=s)
+        write_best()
+        print(f"NEW BEST m={m} |A|={len(A)} score={s:.10f} (known {KNOWN:.10f}) t={time.time()-T0:.1f} A={A}", flush=True)
+
+def needed_k(m):
+    target = max(KNOWN, best["score"])
+    k = int(math.floor(math.exp(2 * (target - 0.5 + 1e-9) * math.log(m)))) + 1
+    while k > 1 and math.log(k - 1) / (2 * math.log(m)) > target - 0.5 + 1e-9:
+        k -= 1
+    while math.log(k) / (2 * math.log(m)) <= target - 0.5 + 1e-9:
+        k += 1
+    return k
+
+class Timeout(Exception):
+    pass
+
+def exact(m, tlim):
+    isD = dmask(m)
+    C = np.array([x for x in range(1, m) if not isD[x]], dtype=np.int64)
+    n = len(C)
+    if n == 0:
+        return [0], True
+    M = isD[(C[:, None] - C[None, :]) % m] == 0
+    np.fill_diagonal(M, False)
+    deg = M.sum(1)
+    order = np.argsort(-deg, kind="stable")
+    M = M[np.ix_(order, order)]
+    C = C[order]
+    adj = []
+    for i in range(n):
+        b = np.packbits(M[i], bitorder="little").tobytes()
+        adj.append(int.from_bytes(b, "little"))
+    bst = [[]]
+    tend = time.time() + tlim
+    cnt = [0]
+    def expand(R, P):
+        cnt[0] += 1
+        if (cnt[0] & 1023) == 0 and time.time() > tend:
+            raise Timeout
+        orderc = []
+        U = P; color = 0
+        while U:
+            color += 1; Q = U
+            while Q:
+                low = Q & -Q
+                v = low.bit_length() - 1
+                Q &= ~adj[v]; Q &= ~low
+                U &= ~low
+                orderc.append((v, color))
+        for v, c in reversed(orderc):
+            if len(R) + c <= len(bst[0]):
+                return
+            R2 = R + [v]
+            NP = P & adj[v]
+            if NP:
+                expand(R2, NP)
+            elif len(R2) > len(bst[0]):
+                bst[0] = R2
+            P &= ~(1 << v)
+    done = True
+    try:
+        expand([], (1 << n) - 1)
+    except Timeout:
+        done = False
+    return [0] + [int(C[i]) for i in bst[0]], done
+
+@nb.njit(cache=False)
+def tabu(isD, m, k, iters, sd):
+    np.random.seed(sd)
+    inS = np.zeros(m, np.uint8)
+    S = np.zeros(k, np.int64)
+    perm = np.random.permutation(m)
+    for i in range(k):
+        S[i] = perm[i]; inS[perm[i]] = 1
+    c = np.zeros(m, np.int64)
+    for i in range(k):
+        v = S[i]
+        for x in range(m):
+            d = x - v
+            if d < 0: d += m
+            c[x] += isD[d]
+    tabu_until = np.zeros(m, np.int64)
+    for it in range(iters):
+        tot = 0
+        for i in range(k):
+            tot += c[S[i]]
+        if tot == 0:
+            return S, 1
+        # pick removal
+        bi = -1; bv = -1; ties = 0
+        if np.random.random() < 0.1:
+            # random conflicting vertex
+            for i in range(k):
+                if c[S[i]] > 0:
+                    ties += 1
+                    if np.random.randint(ties) == 0:
+                        bi = i
+        else:
+            for i in range(k):
+                cv = c[S[i]]
+                if cv > bv:
+                    bv = cv; bi = i; ties = 1
+                elif cv == bv:
+                    ties += 1
+                    if np.random.randint(ties) == 0:
+                        bi = i
+        v = S[bi]
+        # pick addition
+        bw = -1; bc = 1 << 60; ties = 0
+        for w in range(m):
+            if inS[w] == 1 or tabu_until[w] > it:
+                continue
+            d = w - v
+            if d < 0: d += m
+            cw = c[w] - isD[d]
+            if cw < bc:
+                bc = cw; bw = w; ties = 1
+            elif cw == bc:
+                ties += 1
+                if np.random.randint(ties) == 0:
+                    bw = w
+        if bw < 0:
+            continue
+        w = bw
+        inS[v] = 0; inS[w] = 1; S[bi] = w
+        tabu_until[v] = it + 7 + np.random.randint(max(1, k // 2 + 1))
+        for x in range(m):
+            d1 = x - v
+            if d1 < 0: d1 += m
+            d2 = x - w
+            if d2 < 0: d2 += m
+            c[x] += isD[d2] - isD[d1]
+    return S, 0
+
+def heur(m, k, budget):
+    isD = dmask(m).copy()
+    isD[0] = 0
+    iters = int(max(2000, 3e8 / (m + 1)))
+    tend = time.time() + budget
+    found = None
+    while time.time() < tend and time.time() - T0 < DEADLINE:
+        S, ok = tabu(isD, m, k, iters, rng.randrange(1 << 30))
+        if ok:
+            found = [int(x) for x in S]
+            break
+    return found
+
+# warm up numba
+_d = dmask(13).copy(); _d[0] = 0
+tabu(_d, 13, 2, 100, 1)
+print(f"known reference {KNOWN:.10f}; numba ready t={time.time()-T0:.1f}", flush=True)
+
+# Phase 1: exact on small squarefree m
+log = []
+m = 5
+while m <= 20000 and time.time() - T0 < 120:
+    if squarefree(m):
+        A, done = exact(m, 2.0)
+        if len(A) >= 2:
+            s = score(m, len(A))
+            log.append((s, m, len(A), done))
+            record(m, A)
+            if not done and time.time() - T0 < 120:
+                k = needed_k(m)
+                if k > len(A):
+                    r = heur(m, k, 0.5)
+                    if r: record(m, r)
+    m += 1
+print(f"phase1 reached m={m} t={time.time()-T0:.1f}", flush=True)
+log.sort(reverse=True)
+for s, mm, k, d in log[:15]:
+    print(f"  m={mm} ({'*'.join(map(str,factor(mm)))}) alpha={'=' if d else '>='}{k} score={s:.8f}", flush=True)
+
+# Phase 2: heuristic on larger m
+start_m = m
+p1 = [p for p in range(5, 20000) if all(p % q for q in range(2, int(p**0.5) + 1)) and p % 4 == 1]
+cands = set()
+def gen(prod, idx, cnt):
+    for i in range(idx, len(p1)):
+        q = prod * p1[i]
+        if q > 20000: break
+        if cnt + 1 >= 2 and q >= start_m: cands.add(q)
+        gen(q, i + 1, cnt + 1)
+gen(1, 0, 0)
+cands = sorted(cands)
+others = [x for x in range(start_m, 20001) if squarefree(x) and x not in cands]
+rng.shuffle(others)
+small_first = sorted(cands, key=lambda x: (x + rng.random() * x * 0.5))
+queue = []
+i1 = i2 = 0
+while i1 < len(small_first) or i2 < len(others):
+    for _ in range(2):
+        if i1 < len(small_first): queue.append(small_first[i1]); i1 += 1
+    if i2 < len(others): queue.append(others[i2]); i2 += 1
+tried = 0
+for mm in queue:
+    if time.time() - T0 > DEADLINE: break
+    k = needed_k(mm)
+    if k > mm // 2: continue
+    budget = min(3.0, max(0.5, mm / 2000.0))
+    r = heur(mm, k, budget)
+    tried += 1
+    if r:
+        record(mm, r)
+        while time.time() - T0 < DEADLINE:
+            k2 = needed_k(mm)
+            r2 = heur(mm, k2, budget)
+            if not r2: break
+            record(mm, r2)
+print(f"phase2 tried {tried} moduli, t={time.time()-T0:.1f}", flush=True)
+print(f"FINAL m={best['m']} |A|={len(best['set'])} score={best['score']:.10f} known_ref={KNOWN:.10f} improved={best['score'] > KNOWN + 1e-9}", flush=True)
+print("set:", best["set"], flush=True)
+```
+
+===== USER 2a62cd0c85c2
+Program 1 finished. Exit status: ok. Run time: 288.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+known reference 0.7334117970; numba ready t=1.1
+NEW BEST m=41 |A|=5 score=0.7166967388 (known 0.7334117970) t=1.1 A=[0, 7, 22, 29, 35]
+NEW BEST m=65 |A|=7 score=0.7330773385 (known 0.7334117970) t=1.1 A=[0, 3, 24, 41, 44, 47, 62]
+NEW BEST m=205 |A|=12 score=0.7334117970 (known 0.7334117970) t=1.6 A=[0, 11, 22, 65, 76, 94, 109, 120, 123, 138, 192, 198]
+phase1 reached m=652 t=120.5
+  m=205 (5*41) alpha==12 score=0.73341180
+  m=65 (5*13) alpha==7 score=0.73307734
+  m=145 (5*29) alpha==10 score=0.73133497
+  m=533 (13*41) alpha=>=17 score=0.72562743
+  m=265 (5*53) alpha==12 score=0.72267267
+  m=377 (13*29) alpha=>=14 score=0.72243326
+  m=221 (13*17) alpha==11 score=0.72210291
+  m=185 (5*37) alpha==10 score=0.72053909
+  m=85 (5*17) alpha==7 score=0.71900325
+  m=565 (5*113) alpha=>=16 score=0.71876795
+  m=493 (17*29) alpha=>=15 score=0.71837321
+  m=305 (5*61) alpha=>=12 score=0.71720028
+  m=41 (41) alpha==5 score=0.71669674
+  m=5 (5) alpha==2 score=0.71533828
+  m=13 (13) alpha==3 score=0.71415867
+phase2 tried 96 moduli, t=288.3
+FINAL m=205 |A|=12 score=0.7334117970 known_ref=0.7334117970 improved=False
+set: [0, 11, 22, 65, 76, 94, 109, 120, 123, 138, 192, 198]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 2a62cd0c85c2
+This program keeps the same goal as the first one but searches differently, so it can reach much larger moduli. The first run only matched the reference: m = 205 with |A| = 12, score 0.7334117970. As before, it may not find an improvement.
+
+**Main idea: search for sets with built-in symmetry.**
+- Let D be the nonzero squares mod m together with their negatives.
+- Multiplying by −1 or by a square unit sends D to itself. So for any subgroup H of these multipliers, a union of H-orbits is valid exactly when two conditions hold:
+  - each chosen orbit has no internal D-differences;
+  - no two chosen orbits are joined by a D-difference.
+- This turns the problem into a weighted independent-set problem on an "orbit graph". It has about m/|H| vertices instead of m, so moduli up to 20000 become searchable.
+- The weighted independent set is found by a numba simulated-annealing solver, run several times from different starts.
+
+**How the search is organised.**
+- Many pairs (m, H) are tried, favouring products of primes ≡ 1 mod 4.
+- Moduli whose result comes close to the best score get extra attempts.
+- Small moduli are also searched with H = {1}, meaning no symmetry is assumed.
+- Lewko's set is written to `candidate.json` immediately, and every new set is checked exactly before it is saved.
+
+```python
+import sys, json, math, time, random
+import numpy as np
+import numba as nb
+
+T0 = time.time()
+DEADLINE = 284.0
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = random.Random(seed)
+np.random.seed(seed % (2**32))
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+KNOWN = score(205, 12)
+
+def squarefree(m):
+    d = 2; x = m
+    while d * d <= x:
+        if x % (d * d) == 0: return False
+        if x % d == 0: x //= d
+        d += 1
+    return True
+
+def factor(m):
+    f = []; d = 2; x = m
+    while d * d <= x:
+        if x % d == 0: f.append(d); x //= d
+        else: d += 1
+    if x > 1: f.append(x)
+    return f
+
+def verify(m, A):
+    A = sorted(set(a % m for a in A))
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in sq:
+                return False
+    return True
+
+best = {"m": 5, "set": [0, 2], "score": score(5, 2)}
+def write_best():
+    with open("candidate.json", "w") as f:
+        json.dump({"m": best["m"], "set": best["set"]}, f)
+write_best()
+
+def record(m, A, tag=""):
+    A = sorted(set(int(a) % m for a in A))
+    if len(A) < 1 or not verify(m, A):
+        print("VERIFY FAIL", m, len(A), tag, flush=True); return False
+    s = score(m, len(A)) if len(A) > 1 else 0.5
+    if s > best["score"] + 1e-15:
+        best.update(m=m, set=A, score=s)
+        write_best()
+        print(f"NEW BEST m={m} ({'*'.join(map(str,factor(m)))}) |A|={len(A)} score={s:.10f} "
+              f"(ref {KNOWN:.10f}) {tag} t={time.time()-T0:.1f}", flush=True)
+        if len(A) <= 60: print("   A=", A, flush=True)
+    return True
+
+record(205, [0, 11, 22, 65, 76, 94, 109, 120, 123, 138, 192, 198], "lewko")
+
+@nb.njit(cache=False)
+def wmis(indptr, ind, w, iters, sd, Ts, Te):
+    np.random.seed(sd)
+    n = len(w)
+    sel = np.zeros(n, np.uint8)
+    cw = np.zeros(n, np.int64)
+    cur = 0; bestv = -1
+    bestsel = sel.copy()
+    lr = math.log(Te / Ts) / max(1, iters)
+    for it in range(iters):
+        T = Ts * math.exp(lr * it)
+        v = np.random.randint(n)
+        if sel[v] == 1:
+            continue
+        delta = w[v] - cw[v]
+        if delta >= 0 or np.random.random() < math.exp(delta / T):
+            for p in range(indptr[v], indptr[v + 1]):
+                u = ind[p]
+                if sel[u] == 1:
+                    sel[u] = 0; cur -= w[u]
+                    for q in range(indptr[u], indptr[u + 1]):
+                        cw[ind[q]] -= w[u]
+            sel[v] = 1; cur += w[v]
+            for q in range(indptr[v], indptr[v + 1]):
+                cw[ind[q]] += w[v]
+            if cur > bestv:
+                bestv = cur
+                bestsel[:] = sel
+    return bestsel, bestv
+
+# warmup
+_ip = np.array([0, 1, 2], np.int64); _in = np.array([1, 0], np.int64)
+wmis(_ip, _in, np.array([1, 1], np.int64), 10, 1, 1.0, 0.1)
+
+cache = {}
+def mdata(m):
+    if m in cache: return cache[m]
+    y = np.arange(1, m, dtype=np.int64)
+    sq = (y * y) % m
+    isD = np.zeros(m, np.bool_)
+    isD[sq] = True; isD[(-sq) % m] = True
+    isD[0] = False
+    Dl = np.nonzero(isD)[0].astype(np.int64)
+    u = np.arange(1, m, dtype=np.int64)
+    units = u[np.gcd(u, m) == 1]
+    Q = np.unique((units * units) % m)
+    G = np.unique(np.concatenate([Q, (-Q) % m]))
+    if len(cache) > 40: cache.clear()
+    cache[m] = (isD, Dl, G)
+    return cache[m]
+
+def order_of(g, m, cap):
+    x = g; k = 1
+    while x != 1:
+        x = (x * g) % m; k += 1
+        if k > cap: return None
+    return k
+
+def cyc(g, m, k):
+    H = np.empty(k, np.int64); x = 1
+    for i in range(k):
+        H[i] = x; x = (x * g) % m
+    return H
+
+def choose_H(m, G, desired):
+    if desired <= 1.5: return np.array([1], np.int64)
+    bestH = np.array([1], np.int64)
+    for _ in range(12):
+        g = int(G[rng.randrange(len(G))])
+        o = order_of(g, m, int(desired * 3) + 2)
+        if o is None: continue
+        H = cyc(g, m, o)
+        if abs(math.log(len(H) / desired)) < abs(math.log(len(bestH) / desired)):
+            bestH = H
+    for _ in range(6):
+        if len(bestH) * 1.6 > desired: break
+        g = int(G[rng.randrange(len(G))])
+        o = order_of(g, m, int(desired * 3) + 2)
+        if o is None: continue
+        H2 = np.unique((bestH[:, None] * cyc(g, m, o)[None, :]) % m)
+        if len(H2) <= desired * 1.6 and len(H2) > len(bestH):
+            bestH = H2
+    return bestH
+
+def attempt(m, desired, iters_mult, restarts):
+    isD, Dl, G = mdata(m)
+    H = choose_H(m, G, desired)
+    xs = np.arange(m, dtype=np.int64)
+    if len(H) == 1:
+        rep = xs.copy()
+    else:
+        rep = np.full(m, m, np.int64)
+        for h in H:
+            np.minimum(rep, (xs * h) % m, out=rep)
+    reps, rid = np.unique(rep, return_inverse=True)
+    sizes = np.bincount(rid)
+    n = len(reps)
+    if n > 4000: return None
+    ok = np.ones(n, np.bool_)
+    if len(H) > 1:
+        for i in range(n):
+            x = reps[i]
+            E = (x * H) % m
+            if isD[(E - x) % m].any(): ok[i] = False
+    idx = np.nonzero(ok)[0]
+    if len(idx) == 0: return None
+    pos = -np.ones(n, np.int64); pos[idx] = np.arange(len(idx))
+    nn = len(idx)
+    Adj = np.zeros((nn, nn), np.bool_)
+    for a, i in enumerate(idx):
+        ys = (reps[i] - Dl) % m
+        js = pos[rid[ys]]
+        js = js[js >= 0]
+        Adj[a, js] = True
+    Adj |= Adj.T
+    np.fill_diagonal(Adj, False)
+    indptr = np.zeros(nn + 1, np.int64)
+    indptr[1:] = np.cumsum(Adj.sum(1))
+    ind = np.nonzero(Adj)[1].astype(np.int64)
+    w = sizes[idx].astype(np.int64)
+    mw = float(w.mean())
+    bestv = -1; bsel = None
+    iters = int(max(20000, iters_mult * nn))
+    for r in range(restarts):
+        if time.time() - T0 > DEADLINE: break
+        sel, v = wmis(indptr, ind, w, iters, rng.randrange(1 << 30), 1.5 * mw, 0.03 * mw)
+        if v > bestv: bestv = v; bsel = sel
+    if bsel is None: return None
+    chosen = idx[np.nonzero(bsel)[0]]
+    mask = np.isin(rid, chosen)
+    A = np.nonzero(mask)[0]
+    return [int(a) for a in A], len(H), nn
+
+# sanity
+r = attempt(205, 1, 3000, 3)
+print(f"sanity m=205 trivial H: |A|={len(r[0])} t={time.time()-T0:.1f}", flush=True)
+
+primes = [p for p in range(3, 20001) if all(p % q for q in range(2, int(p ** 0.5) + 1))]
+p1 = [p for p in primes if p % 4 == 1]
+pool1 = set()
+def gen(prod, i0, cnt):
+    for i in range(i0, len(p1)):
+        q = prod * p1[i]
+        if q > 20000: break
+        if cnt + 1 >= 2 and q >= 200: pool1.add(q)
+        gen(q, i + 1, cnt + 1)
+gen(1, 0, 0)
+pool1 = sorted(pool1)
+pool2 = [x for x in range(200, 20001) if squarefree(x)]
+print(f"pool1 {len(pool1)} pool2 {len(pool2)}", flush=True)
+
+results = {}
+promising = []
+tries = 0
+while time.time() - T0 < DEADLINE:
+    u = rng.random()
+    if promising and u < 0.3:
+        m = rng.choice(promising)
+    elif u < 0.8:
+        m = rng.choice(pool1)
+    else:
+        m = rng.choice(pool2)
+    # target number of orbits
+    if m <= 1500 and rng.random() < 0.3:
+        desired = 1
+    else:
+        nt = math.exp(rng.uniform(math.log(40), math.log(min(2500, m))))
+        desired = max(1.0, m / nt)
+    try:
+        res = attempt(m, desired, 400, 3)
+    except MemoryError:
+        continue
+    tries += 1
+    if res is None: continue
+    A, hs, nn = res
+    if len(A) < 2: continue
+    s = score(m, len(A))
+    key = m
+    if key not in results or s > results[key][0]:
+        results[key] = (s, len(A), hs, nn)
+    if s >= best["score"] - 0.004 and m not in promising:
+        promising.append(m)
+    record(m, A, f"|H|={hs} n={nn}")
+
+print(f"tries={tries} t={time.time()-T0:.1f}", flush=True)
+top = sorted(((v[0], k, v[1], v[2], v[3]) for k, v in results.items()), reverse=True)[:25]
+for s, m, k, hs, nn in top:
+    print(f"  m={m} ({'*'.join(map(str,factor(m)))}) |A|={k} |H|={hs} n={nn} score={s:.8f}", flush=True)
+print(f"FINAL m={best['m']} |A|={len(best['set'])} score={best['score']:.10f} ref={KNOWN:.10f} "
+      f"improved={best['score'] > KNOWN + 1e-9}", flush=True)
+print("set:", best["set"][:200], flush=True)
+```
+
+===== USER 2a62cd0c85c2
+Program 2 finished. Exit status: ok. Run time: 284.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+NEW BEST m=205 (5*41) |A|=12 score=0.7334117970 (ref 0.7334117970) lewko t=0.0
+   A= [0, 11, 22, 65, 76, 94, 109, 120, 123, 138, 192, 198]
+sanity m=205 trivial H: |A|=12 t=2.0
+pool1 794 pool2 12038
+tries=1995 t=284.4
+  m=205 (5*41) |A|=12 |H|=1 n=205 score=0.73341180
+  m=2665 (5*13*41) |A|=36 |H|=1 n=2665 score=0.72715121
+  m=265 (5*53) |A|=12 |H|=1 n=265 score=0.72267267
+  m=377 (13*29) |A|=14 |H|=1 n=377 score=0.72243326
+  m=3445 (5*13*53) |A|=37 |H|=1 n=3445 score=0.72167343
+  m=689 (13*53) |A|=17 |H|=1 n=689 score=0.71676425
+  m=697 (17*41) |A|=17 |H|=1 n=697 score=0.71638202
+  m=3145 (5*17*37) |A|=32 |H|=2 n=1150 score=0.71516770
+  m=5365 (5*29*37) |A|=40 |H|=6 n=357 score=0.71477813
+  m=2405 (5*13*37) |A|=28 |H|=2 n=650 score=0.71400603
+  m=865 (5*173) |A|=18 |H|=1 n=865 score=0.71369861
+  m=485 (5*97) |A|=14 |H|=1 n=485 score=0.71337272
+  m=1517 (37*41) |A|=22 |H|=1 n=1517 score=0.71100735
+  m=745 (5*149) |A|=16 |H|=1 n=745 score=0.70961951
+  m=1961 (37*53) |A|=24 |H|=1 n=1961 score=0.70960070
+  m=1781 (13*137) |A|=23 |H|=1 n=1781 score=0.70945380
+  m=2415 (3*5*7*23) |A|=26 |H|=1 n=2415 score=0.70913509
+  m=3977 (41*97) |A|=32 |H|=1 n=3977 score=0.70907442
+  m=9061 (13*17*41) |A|=45 |H|=12 n=306 score=0.70888791
+  m=2249 (13*173) |A|=25 |H|=1 n=2249 score=0.70852393
+  m=1037 (17*61) |A|=18 |H|=1 n=1037 score=0.70811747
+  m=905 (5*181) |A|=17 |H|=1 n=905 score=0.70808170
+  m=785 (5*157) |A|=16 |H|=1 n=785 score=0.70797482
+  m=2329 (17*137) |A|=25 |H|=1 n=2329 score=0.70758385
+  m=2813 (29*97) |A|=27 |H|=1 n=2813 score=0.70749396
+FINAL m=205 |A|=12 score=0.7334117970 ref=0.7334117970 improved=False
+set: [0, 11, 22, 65, 76, 94, 109, 120, 123, 138, 192, 198]
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 2a62cd0c85c2

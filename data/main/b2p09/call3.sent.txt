@@ -1,0 +1,726 @@
+The conversation so far is below. Each turn starts with a marker line that ends in ec60c3f38518. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER ec60c3f38518
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 34. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT ec60c3f38518
+This program runs a local search using two processes.
+
+**Method**
+- Each point is lifted to (x, y, z, x²+y²+z², 1). Five points lie on a common sphere or plane exactly when their 5×5 determinant is zero.
+- For every grid point, the program counts how many 4-point subsets of the current set would block it. These counts are updated incrementally with exact int32 arithmetic in numba.
+- The search repeatedly removes a few orbits and refills greedily. It keeps the result if it is no smaller, and occasionally accepts a slightly smaller one.
+- It searches both unrestricted sets and sets with a symmetry: point inversion, half-turns, S4 and the Klein four-group. Symmetries of order 3 or higher rotation are left out, because two such orbits always lie on one sphere.
+- After a short trial of every group, the remaining time goes to the groups that did best.
+- The final set is rechecked independently with exact Python integers.
+
+```python
+import sys, time, json, os, random, itertools
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 12
+CAP = 4_000_000
+T0 = time.time()
+DEADLINE = 278
+
+@njit(cache=False)
+def add_point(q, slot, P, act, na, R, m, cnt, rmask, rpt, nrec, pend, npend, vals):
+    # R: (4, m) coords of representatives; P: (64,4) coords of slots
+    qx, qy, qz, qw = q[0], q[1], q[2], q[3]
+    X = R[0]; Y = R[1]; Z = R[2]; W = R[3]
+    bitq = np.uint64(1) << np.uint64(slot)
+    for a in range(na):
+        i = act[a]
+        a0 = P[i,0]-qx; a1 = P[i,1]-qy; a2 = P[i,2]-qz; a3 = P[i,3]-qw
+        for b in range(a+1, na):
+            j = act[b]
+            b0 = P[j,0]-qx; b1 = P[j,1]-qy; b2 = P[j,2]-qz; b3 = P[j,3]-qw
+            m01 = a0*b1-a1*b0; m02 = a0*b2-a2*b0; m03 = a0*b3-a3*b0
+            m12 = a1*b2-a2*b1; m13 = a1*b3-a3*b1; m23 = a2*b3-a3*b2
+            for c in range(b+1, na):
+                k = act[c]
+                c0 = P[k,0]-qx; c1 = P[k,1]-qy; c2 = P[k,2]-qz; c3 = P[k,3]-qw
+                n0 = np.int32(c1*m23 - c2*m13 + c3*m12)
+                n1 = np.int32(-(c0*m23 - c2*m03 + c3*m02))
+                n2 = np.int32(c0*m13 - c1*m03 + c3*m01)
+                n3 = np.int32(-(c0*m12 - c1*m02 + c2*m01))
+                off = np.int32(n0*qx + n1*qy + n2*qz + n3*qw)
+                for t in range(npend):
+                    if n0*pend[t,0]+n1*pend[t,1]+n2*pend[t,2]+n3*pend[t,3] == off:
+                        return -1
+                hits = 0
+                for t in range(m):
+                    v = n0*X[t] + n1*Y[t] + n2*Z[t] + n3*W[t] - off
+                    vals[t] = v
+                    hits += (v == 0)
+                if hits:
+                    mask = bitq | (np.uint64(1) << np.uint64(i)) | (np.uint64(1) << np.uint64(j)) | (np.uint64(1) << np.uint64(k))
+                    if nrec + hits > rmask.shape[0]:
+                        return -1
+                    for t in range(m):
+                        if vals[t] == 0:
+                            rmask[nrec] = mask
+                            rpt[nrec] = t
+                            cnt[t] += 1
+                            nrec += 1
+    return nrec
+
+@njit(cache=False)
+def remove_slots(bits, cnt, rmask, rpt, nrec):
+    w = 0
+    for r in range(nrec):
+        if rmask[r] & bits:
+            cnt[rpt[r]] -= 1
+        else:
+            rmask[w] = rmask[r]
+            rpt[w] = rpt[r]
+            w += 1
+    return w
+
+def coords(p):
+    x, y, z = p
+    return (x, y, z, x*x+y*y+z*z)
+
+GROUPS = {
+    'none': [],
+    'inv':  [lambda u,v,w: (-u,-v,-w)],
+    'c2z':  [lambda u,v,w: (-u,-v,w)],
+    'c2d':  [lambda u,v,w: (v,u,-w)],
+    's4':   [lambda u,v,w: (-v,u,-w)],
+    'v4':   [lambda u,v,w: (-u,-v,w), lambda u,v,w: (u,-v,-w)],
+}
+
+def make_orbits(gens):
+    seen = set(); orbs = []
+    for p in itertools.product(range(N), repeat=3):
+        if p in seen: continue
+        orb = [p]; seen.add(p); h = 0
+        while h < len(orb):
+            u = tuple(2*c-11 for c in orb[h]); h += 1
+            for g in gens:
+                q = tuple((c+11)//2 for c in g(*u))
+                if q not in seen:
+                    seen.add(q); orb.append(q)
+        orbs.append(orb)
+    return orbs
+
+class Search:
+    def __init__(self, name, rng):
+        self.rng = rng
+        orbs = make_orbits(GROUPS[name])
+        self.O = [np.array([coords(p) for p in o], dtype=np.int32) for o in orbs]
+        self.pts = orbs
+        self.m = len(orbs)
+        self.R = np.ascontiguousarray(np.array([o[0] for o in self.O], dtype=np.int32).T)
+        self.P = np.zeros((64,4), dtype=np.int32)
+        self.cnt = np.zeros(self.m, dtype=np.int32)
+        self.rmask = np.zeros(CAP, dtype=np.uint64)
+        self.rpt = np.zeros(CAP, dtype=np.int32)
+        self.vals = np.zeros(self.m, dtype=np.int32)
+        self.nrec = 0
+        self.used = {}   # orbit -> slots
+        self.free = list(range(63,-1,-1))
+        self.size = 0
+        self.bad = np.zeros(self.m, dtype=bool)
+        for i in range(self.m):
+            snap = self.snapshot()
+            if not self.add(i): self.bad[i] = True
+            self.restore(snap)
+
+    def snapshot(self):
+        n = self.nrec
+        return (self.cnt.copy(), self.rmask[:n].copy(), self.rpt[:n].copy(), n,
+                dict(self.used), list(self.free), self.P.copy(), self.size)
+
+    def restore(self, s):
+        c, a, b, n, u, f, P, size = s
+        self.cnt[:] = c; self.rmask[:n] = a; self.rpt[:n] = b; self.nrec = n
+        self.used = dict(u); self.free = list(f); self.P[:] = P; self.size = size
+
+    def add(self, o):
+        orb = self.O[o]
+        if len(orb) > len(self.free): return False
+        snap = self.snapshot() if len(orb) > 1 else None
+        slots = []
+        for t in range(len(orb)):
+            act = np.array([s for v in self.used.values() for s in v] + slots, dtype=np.int64)
+            s = self.free.pop()
+            pend = orb[t+1:]
+            r = add_point(orb[t], s, self.P, act, len(act), self.R, self.m, self.cnt,
+                          self.rmask, self.rpt, self.nrec, pend, len(pend), self.vals)
+            if r < 0:
+                # first member can only fail on capacity
+                if snap is not None: self.restore(snap)
+                else: self.free.append(s)
+                return False
+            self.nrec = r
+            self.P[s] = orb[t]
+            slots.append(s)
+        self.used[o] = slots
+        self.size += len(orb)
+        return True
+
+    def remove(self, os_):
+        bits = 0
+        for o in os_:
+            for s in self.used.pop(o):
+                bits |= 1 << s
+                self.free.append(s)
+            self.size -= len(self.O[o])
+        self.nrec = remove_slots(np.uint64(bits), self.cnt, self.rmask, self.rpt, self.nrec)
+
+    def fill(self, tabu):
+        failed = self.bad.copy()
+        for o in tabu: failed[o] = True
+        for o in self.used: failed[o] = True
+        relaxed = False
+        while True:
+            c = np.flatnonzero((self.cnt == 0) & ~failed)
+            if len(c) == 0:
+                if relaxed or not tabu: return
+                relaxed = True
+                for o in tabu: failed[o] = self.bad[o]
+                continue
+            o = int(c[self.rng.randrange(len(c))])
+            if not self.add(o):
+                failed[o] = True
+            else:
+                failed[o] = True
+
+    def points(self):
+        return [list(p) for o in self.used for p in self.pts[o]]
+
+    def run(self, seconds, report, start=None):
+        rng = self.rng
+        end = min(time.time()+seconds, T0+DEADLINE)
+        if not self.used: self.fill([])
+        best = self.size; bestsnap = self.snapshot(); report(self.points())
+        it = 0; last = 0
+        while time.time() < end:
+            it += 1
+            snap = self.snapshot()
+            old = self.size
+            x = rng.random()
+            k = 1 if x < .3 else 2 if x < .7 else 3 if x < .9 else rng.randint(4,6)
+            keys = list(self.used)
+            drop = rng.sample(keys, min(k, len(keys)))
+            self.remove(drop)
+            self.fill(drop)
+            if self.size > best:
+                best = self.size; bestsnap = self.snapshot(); last = it
+                report(self.points())
+            elif self.size < old and not (self.size >= best-2 and rng.random() < .01):
+                self.restore(snap)
+            if it - last > 6000:
+                last = it
+                if rng.random() < .5:
+                    self.restore(bestsnap)
+                else:
+                    keys = list(self.used)
+                    self.remove(rng.sample(keys, int(len(keys)*.6)))
+                    self.fill([])
+        return best, it, bestsnap
+
+def worker(wid, seed, q):
+    rng = random.Random(seed*1000+wid)
+    names = [['none','inv','s4'], ['c2z','c2d','v4']][wid]
+    res = {}
+    def rep(p): q.put(p)
+    for n in names:
+        s = Search(n, rng)
+        best, it, snap = s.run(30, rep)
+        s.restore(snap)
+        res[n] = (best, s)
+        print(f"w{wid} {n} phase1 best={best} iters={it} t={time.time()-T0:.0f}", flush=True)
+    order = sorted(res, key=lambda n: (-res[n][0], rng.random()))
+    left = T0+DEADLINE-time.time()
+    for n, frac in zip(order[:2], [.62, .38]):
+        s = res[n][1]
+        best, it, _ = s.run(left*frac, rep)
+        print(f"w{wid} {n} phase2 best={best} iters={it} t={time.time()-T0:.0f}", flush=True)
+
+def det_check(pts):
+    L = [coords(p) for p in pts]
+    for a,b,c,d in itertools.combinations(range(len(L)), 4):
+        q = L[a]
+        A,B,C = ([L[i][k]-q[k] for k in range(4)] for i in (b,c,d))
+        def d3(i,j,k):
+            return (A[i]*(B[j]*C[k]-B[k]*C[j]) - A[j]*(B[i]*C[k]-B[k]*C[i]) + A[k]*(B[i]*C[j]-B[j]*C[i]))
+        n = (d3(1,2,3), -d3(0,2,3), d3(0,1,3), -d3(0,1,2))
+        for e in range(d+1, len(L)):
+            if sum(n[k]*(L[e][k]-q[k]) for k in range(4)) == 0:
+                return False
+    return True
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    s = Search('inv', random.Random(seed))  # compile before fork
+    s.fill([]); s.remove(list(s.used)[:1])
+    del s
+    print("compiled", time.time()-T0, flush=True)
+    ctx = mp.get_context('fork') if 'fork' in mp.get_all_start_methods() else mp.get_context()
+    q = ctx.Queue()
+    ws = [ctx.Process(target=worker, args=(i, seed, q)) for i in range(2)]
+    for w in ws: w.start()
+    best = []
+    while True:
+        try:
+            p = q.get(timeout=0.5)
+            if len(p) > len(best):
+                best = p
+                with open('candidate.tmp','w') as f: json.dump({"points": best}, f)
+                os.replace('candidate.tmp','candidate.json')
+                print(f"best {len(best)} t={time.time()-T0:.0f}", flush=True)
+        except Exception:
+            if not any(w.is_alive() for w in ws): break
+        if time.time()-T0 > DEADLINE+6: break
+    for w in ws:
+        if w.is_alive(): w.terminate()
+    print("FINAL", len(best), best, flush=True)
+    if time.time()-T0 < 290:
+        print("valid", det_check(best), flush=True)
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER ec60c3f38518
+Program 1 finished. Exit status: ok. Run time: 278.9 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 0.7031474113464355
+best 24 t=1
+best 26 t=1
+best 27 t=1
+best 28 t=1
+best 29 t=1
+best 30 t=1
+best 31 t=2
+best 32 t=18
+w1 c2z phase1 best=32 iters=7043 t=31
+w0 none phase1 best=31 iters=5093 t=31
+w1 c2d phase1 best=30 iters=7454 t=61
+w0 inv phase1 best=30 iters=7653 t=61
+w1 v4 phase1 best=32 iters=13538 t=91
+w0 s4 phase1 best=32 iters=9895 t=91
+w1 c2z phase2 best=32 iters=28505 t=207
+w0 s4 phase2 best=32 iters=37674 t=207
+w0 none phase2 best=32 iters=11735 t=278
+w1 v4 phase2 best=32 iters=23813 t=278
+FINAL 32 [[5, 3, 7], [6, 8, 7], [4, 5, 2], [7, 6, 2], [1, 6, 7], [10, 5, 7], [2, 11, 1], [9, 0, 1], [2, 10, 4], [9, 1, 4], [0, 4, 10], [11, 7, 10], [3, 0, 5], [8, 11, 5], [4, 9, 2], [7, 2, 2], [0, 1, 8], [11, 10, 8], [1, 1, 11], [10, 10, 11], [1, 0, 0], [10, 11, 0], [0, 9, 3], [11, 2, 3], [3, 9, 0], [8, 2, 0], [0, 11, 11], [11, 0, 11], [4, 10, 10], [7, 1, 10], [3, 7, 9], [8, 4, 9]]
+valid True
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT ec60c3f38518
+The first run reached 32 from several different symmetry classes, two short of the known 34. This revision changes the search in three ways:
+
+- **Targeted swap moves.** The program picks an excluded point that only a few quadruples block, removes just enough points to unblock it, adds it and refills. This makes much finer moves than removing random points.
+- **More symmetry variants.** Rotation axes and inversion centres can now be off the grid centre. Points whose images fall outside the grid are left out during the symmetric search.
+- **Broad exploration, then refinement.** It first runs many short searches across the variants. It then continues from the best sets, both with their symmetry and with the symmetry removed.
+
+```python
+import sys, time, json, os, random, itertools
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 12
+CAP = 3_000_000
+T0 = time.time()
+DEADLINE = 284
+
+@njit(cache=False, boundscheck=False)
+def add_point(q, slot, P, act, na, R, m, cnt, rmask, rpt, nrec, pend, npend, vals):
+    qx, qy, qz, qw = q[0], q[1], q[2], q[3]
+    X = R[0]; Y = R[1]; Z = R[2]; W = R[3]
+    bitq = np.uint64(1) << np.uint64(slot)
+    for a in range(na):
+        i = act[a]
+        a0 = P[i,0]-qx; a1 = P[i,1]-qy; a2 = P[i,2]-qz; a3 = P[i,3]-qw
+        for b in range(a+1, na):
+            j = act[b]
+            b0 = P[j,0]-qx; b1 = P[j,1]-qy; b2 = P[j,2]-qz; b3 = P[j,3]-qw
+            m01 = a0*b1-a1*b0; m02 = a0*b2-a2*b0; m03 = a0*b3-a3*b0
+            m12 = a1*b2-a2*b1; m13 = a1*b3-a3*b1; m23 = a2*b3-a3*b2
+            for c in range(b+1, na):
+                k = act[c]
+                c0 = P[k,0]-qx; c1 = P[k,1]-qy; c2 = P[k,2]-qz; c3 = P[k,3]-qw
+                n0 = np.int32(c1*m23 - c2*m13 + c3*m12)
+                n1 = np.int32(-(c0*m23 - c2*m03 + c3*m02))
+                n2 = np.int32(c0*m13 - c1*m03 + c3*m01)
+                n3 = np.int32(-(c0*m12 - c1*m02 + c2*m01))
+                off = np.int32(n0*qx + n1*qy + n2*qz + n3*qw)
+                for t in range(npend):
+                    if n0*pend[t,0]+n1*pend[t,1]+n2*pend[t,2]+n3*pend[t,3] == off:
+                        return -1
+                hits = 0
+                for t in range(m):
+                    v = np.int32(n0*X[t] + n1*Y[t] + n2*Z[t] + n3*W[t] - off)
+                    vals[t] = v
+                    hits += (v == 0)
+                if hits:
+                    mask = bitq | (np.uint64(1) << np.uint64(i)) | (np.uint64(1) << np.uint64(j)) | (np.uint64(1) << np.uint64(k))
+                    if nrec + hits > rmask.shape[0]:
+                        return -1
+                    for t in range(m):
+                        if vals[t] == 0:
+                            rmask[nrec] = mask
+                            rpt[nrec] = t
+                            cnt[t] += 1
+                            nrec += 1
+    return nrec
+
+@njit(cache=False)
+def remove_slots(bits, cnt, rmask, rpt, nrec):
+    w = 0
+    for r in range(nrec):
+        if rmask[r] & bits:
+            cnt[rpt[r]] -= 1
+        else:
+            rmask[w] = rmask[r]
+            rpt[w] = rpt[r]
+            w += 1
+    return w
+
+def coords(p):
+    x, y, z = p
+    return (x, y, z, x*x+y*y+z*z)
+
+GROUPS = {
+    'none': [],
+    'inv':  [lambda u,v,w: (-u,-v,-w)],
+    'c2z':  [lambda u,v,w: (-u,-v,w)],
+    'c2d':  [lambda u,v,w: (v,u,-w)],
+    's4':   [lambda u,v,w: (-v,u,-w)],
+    'v4':   [lambda u,v,w: (-u,-v,w), lambda u,v,w: (u,-v,-w)],
+    'v4d':  [lambda u,v,w: (-u,-v,w), lambda u,v,w: (v,u,-w)],
+}
+
+def make_orbits(name, cen):
+    gens = GROUPS[name]
+    seen = set(); orbs = []
+    for p in itertools.product(range(N), repeat=3):
+        if p in seen: continue
+        orb = [p]; seen.add(p); h = 0; ok = True
+        while h < len(orb):
+            u = tuple(2*orb[h][i]-cen[i] for i in range(3)); h += 1
+            for g in gens:
+                d = [g(*u)[i]+cen[i] for i in range(3)]
+                if any(c % 2 or not 0 <= c <= 22 for c in d):
+                    ok = False
+                    continue
+                q = tuple(c//2 for c in d)
+                if q not in seen:
+                    seen.add(q); orb.append(q)
+        if ok: orbs.append(orb)
+    return orbs
+
+class Search:
+    def __init__(self, name, cen, rng):
+        self.rng = rng
+        self.pts = make_orbits(name, cen)
+        self.O = [np.array([coords(p) for p in o], dtype=np.int32) for o in self.pts]
+        self.where = {p: i for i, o in enumerate(self.pts) for p in o}
+        self.m = len(self.pts)
+        self.R = np.ascontiguousarray(np.array([o[0] for o in self.O], dtype=np.int32).T)
+        self.P = np.zeros((64,4), dtype=np.int32)
+        self.cnt = np.zeros(self.m, dtype=np.int32)
+        self.rmask = np.zeros(CAP, dtype=np.uint64)
+        self.rpt = np.zeros(CAP, dtype=np.int32)
+        self.vals = np.zeros(self.m, dtype=np.int32)
+        self.nrec = 0
+        self.used = {}
+        self.free = list(range(63,-1,-1))
+        self.size = 0
+        self.bad = np.zeros(self.m, dtype=bool)
+        for i in range(self.m):
+            if len(self.O[i]) > 1:
+                if self.add(i): self.remove([i])
+                else: self.bad[i] = True
+
+    def snapshot(self):
+        n = self.nrec
+        return (self.cnt.copy(), self.rmask[:n].copy(), self.rpt[:n].copy(), n,
+                dict(self.used), list(self.free), self.P.copy(), self.size)
+
+    def restore(self, s):
+        c, a, b, n, u, f, P, size = s
+        self.cnt[:] = c; self.rmask[:n] = a; self.rpt[:n] = b; self.nrec = n
+        self.used = dict(u); self.free = list(f); self.P[:] = P; self.size = size
+
+    def add(self, o):
+        orb = self.O[o]
+        if len(orb) > len(self.free): return False
+        snap = self.snapshot() if len(orb) > 1 else None
+        slots = []
+        base = [s for v in self.used.values() for s in v]
+        for t in range(len(orb)):
+            act = np.array(base + slots, dtype=np.int64)
+            s = self.free.pop()
+            pend = orb[t+1:]
+            r = add_point(orb[t], s, self.P, act, len(act), self.R, self.m, self.cnt,
+                          self.rmask, self.rpt, self.nrec, pend, len(pend), self.vals)
+            if r < 0:
+                if snap is not None: self.restore(snap)
+                else: self.free.append(s)
+                return False
+            self.nrec = r
+            self.P[s] = orb[t]
+            slots.append(s)
+        self.used[o] = slots
+        self.size += len(orb)
+        return True
+
+    def remove(self, os_):
+        bits = 0
+        for o in os_:
+            for s in self.used.pop(o):
+                bits |= 1 << s
+                self.free.append(s)
+            self.size -= len(self.O[o])
+        self.nrec = remove_slots(np.uint64(bits), self.cnt, self.rmask, self.rpt, self.nrec)
+
+    def fill(self, tabu):
+        failed = self.bad.copy()
+        for o in tabu: failed[o] = True
+        for o in self.used: failed[o] = True
+        relaxed = False
+        while True:
+            c = np.flatnonzero((self.cnt == 0) & ~failed)
+            if len(c) == 0:
+                if relaxed or not tabu: return
+                relaxed = True
+                for o in tabu:
+                    failed[o] = self.bad[o] or o in self.used
+                continue
+            o = int(c[self.rng.randrange(len(c))])
+            self.add(o)
+            failed[o] = True
+
+    def points(self):
+        return [p for o in self.used for p in self.pts[o]]
+
+    def load(self, pts):
+        self.remove(list(self.used))
+        ids = list(dict.fromkeys(self.where[p] for p in pts if p in self.where))
+        self.rng.shuffle(ids)
+        for o in ids:
+            if not self.bad[o] and self.cnt[o] == 0:
+                self.add(o)
+
+    def targeted(self):
+        rng = self.rng
+        inuse = np.zeros(self.m, dtype=bool)
+        for o in self.used: inuse[o] = True
+        ok = ~inuse & ~self.bad
+        for lim in (1, 2, 4, 8, 1000000):
+            c = np.flatnonzero(ok & (self.cnt <= lim))
+            if len(c) and (lim > 4 or rng.random() < .75): break
+        if not len(c): return False
+        o = int(c[rng.randrange(len(c))])
+        masks = self.rmask[:self.nrec][self.rpt[:self.nrec] == o].copy()
+        owner = {s: k for k, v in self.used.items() for s in v}
+        drop = []
+        while len(masks):
+            mk = int(masks[rng.randrange(len(masks))])
+            sl = [s for s in owner if mk >> s & 1]
+            k = owner[rng.choice(sl)]
+            drop.append(k)
+            bits = 0
+            for s in self.used[k]:
+                bits |= 1 << s
+                del owner[s]
+            masks = masks[(masks & np.uint64(bits)) == 0]
+        if len(drop) > 4: return False
+        if drop: self.remove(drop)
+        self.add(o)
+        self.fill(drop)
+        return True
+
+    def run(self, seconds, report):
+        rng = self.rng
+        end = min(time.time()+seconds, T0+DEADLINE)
+        self.fill([])
+        best = self.size; bestsnap = self.snapshot(); bp = self.points(); report(bp)
+        it = 0; last = 0
+        while time.time() < end:
+            it += 1
+            snap = self.snapshot()
+            old = self.size
+            if rng.random() < .6:
+                if not self.targeted(): continue
+            else:
+                x = rng.random()
+                k = 1 if x < .25 else 2 if x < .65 else 3 if x < .9 else rng.randint(4,6)
+                keys = list(self.used)
+                drop = rng.sample(keys, min(k, len(keys)))
+                self.remove(drop)
+                self.fill(drop)
+            if self.size > best:
+                best = self.size; bestsnap = self.snapshot(); last = it
+                bp = self.points(); report(bp)
+            elif self.size < old and not (self.size >= best-2 and rng.random() < .015):
+                self.restore(snap)
+            if it - last > 5000:
+                last = it
+                if rng.random() < .5:
+                    self.restore(bestsnap)
+                else:
+                    keys = list(self.used)
+                    self.remove(rng.sample(keys, int(len(keys)*.5)))
+                    self.fill([])
+        return best, bp
+
+def worker(wid, seed, q):
+    rng = random.Random(seed*1000+wid)
+    C = (11,11,11)
+    variants = [(n, C) for n in ['c2z','v4','s4','inv','c2d','v4d','none']]
+    variants += [('c2z',(10,10,11)), ('c2z',(10,11,11)), ('v4',(10,10,11)), ('v4',(11,11,10)),
+                 ('v4',(10,10,10)), ('s4',(10,10,11)), ('s4',(11,11,10)), ('s4',(10,10,10)),
+                 ('inv',(10,11,11)), ('inv',(10,10,10)), ('c2d',(11,11,10)), ('c2d',(10,10,11)),
+                 ('v4d',(11,11,10)), ('v4d',(10,10,11))]
+    mine = variants[wid::2]
+    pool = []
+    rep = lambda p: q.put(p)
+    for v in mine:
+        if time.time()-T0 > 150: break
+        s = Search(v[0], v[1], rng)
+        best, pts = s.run(12, rep)
+        pool.append([best, rng.random(), v, pts])
+        print(f"w{wid} {v} best={best} t={time.time()-T0:.0f}", flush=True)
+        del s
+    free = Search('none', C, rng)
+    turn = 0
+    while time.time()-T0 < DEADLINE-3:
+        pool.sort(key=lambda e: (-e[0], e[1]))
+        e = pool[min(int(rng.expovariate(.6)), len(pool)-1)]
+        if turn % 2 == 0:
+            s = Search(e[2][0], e[2][1], rng)
+        else:
+            s = free
+        s.load(e[3])
+        best, pts = s.run(16, rep)
+        print(f"w{wid} refine {e[2]} free={s is free} best={best} t={time.time()-T0:.0f}", flush=True)
+        if best >= e[0]:
+            e[0] = best
+            if s is not free: e[3] = pts
+            elif all(p in Search.__dict__ for p in []):
+                e[3] = pts
+        if s is free and best >= e[0]:
+            pool.append([best, rng.random(), ('none', C), pts])
+        e[1] = rng.random() + .3
+        turn += 1
+
+def det_check(pts):
+    L = [coords(p) for p in pts]
+    for a,b,c,d in itertools.combinations(range(len(L)), 4):
+        q = L[a]
+        A,B,C = ([L[i][k]-q[k] for k in range(4)] for i in (b,c,d))
+        def d3(i,j,k):
+            return (A[i]*(B[j]*C[k]-B[k]*C[j]) - A[j]*(B[i]*C[k]-B[k]*C[i]) + A[k]*(B[i]*C[j]-B[j]*C[i]))
+        n = (d3(1,2,3), -d3(0,2,3), d3(0,1,3), -d3(0,1,2))
+        for e in range(d+1, len(L)):
+            if sum(n[k]*(L[e][k]-q[k]) for k in range(4)) == 0:
+                return False
+    return True
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    s = Search('inv', (11,11,11), random.Random(seed))  # compile before fork
+    s.fill([]); s.remove(list(s.used)[:1])
+    del s
+    print("compiled", time.time()-T0, flush=True)
+    ctx = mp.get_context('fork') if 'fork' in mp.get_all_start_methods() else mp.get_context()
+    q = ctx.Queue()
+    ws = [ctx.Process(target=worker, args=(i, seed, q)) for i in range(2)]
+    for w in ws: w.start()
+    best = []
+    while True:
+        try:
+            p = q.get(timeout=0.5)
+            if len(p) > len(best):
+                best = p
+                with open('candidate.tmp','w') as f: json.dump({"points": best}, f)
+                os.replace('candidate.tmp','candidate.json')
+                print(f"best {len(best)} t={time.time()-T0:.0f}", flush=True)
+        except Exception:
+            if not any(w.is_alive() for w in ws): break
+        if time.time()-T0 > DEADLINE+4: break
+    for w in ws:
+        if w.is_alive(): w.terminate()
+    print("FINAL", len(best), best, flush=True)
+    if time.time()-T0 < 292:
+        print("valid", det_check(best), flush=True)
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER ec60c3f38518
+Program 2 finished. Exit status: ok. Run time: 284.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 0.6921596527099609
+best 24 t=1
+best 26 t=1
+best 28 t=1
+best 30 t=2
+best 32 t=4
+w0 ('c2z', (11, 11, 11)) best=30 t=13
+w1 ('v4', (11, 11, 11)) best=32 t=13
+w0 ('s4', (11, 11, 11)) best=32 t=25
+w1 ('inv', (11, 11, 11)) best=32 t=25
+w0 ('c2d', (11, 11, 11)) best=32 t=37
+w1 ('v4d', (11, 11, 11)) best=32 t=37
+w0 ('none', (11, 11, 11)) best=31 t=49
+w1 ('c2z', (10, 10, 11)) best=30 t=49
+w0 ('c2z', (10, 11, 11)) best=30 t=61
+w1 ('v4', (10, 10, 11)) best=30 t=61
+w0 ('v4', (11, 11, 10)) best=32 t=73
+w1 ('v4', (10, 10, 10)) best=30 t=73
+w0 ('s4', (10, 10, 11)) best=30 t=85
+w1 ('s4', (11, 11, 10)) best=32 t=85
+w0 ('s4', (10, 10, 10)) best=30 t=97
+w1 ('inv', (10, 11, 11)) best=30 t=97
+w0 ('inv', (10, 10, 10)) best=28 t=109
+w1 ('c2d', (11, 11, 10)) best=31 t=109
+w0 ('c2d', (10, 10, 11)) best=32 t=121
+w1 ('v4d', (11, 11, 10)) best=30 t=121
+w0 ('v4d', (10, 10, 11)) best=30 t=133
+w1 refine ('v4d', (11, 11, 11)) free=False best=32 t=137
+w0 refine ('v4', (11, 11, 10)) free=False best=32 t=149
+w1 refine ('s4', (11, 11, 10)) free=True best=32 t=153
+w0 refine ('s4', (11, 11, 11)) free=True best=32 t=165
+w1 refine ('v4d', (11, 11, 11)) free=False best=32 t=169
+w0 refine ('none', (11, 11, 11)) free=False best=32 t=181
+w1 refine ('v4', (11, 11, 11)) free=True best=32 t=185
+w0 refine ('none', (11, 11, 11)) free=True best=32 t=197
+w1 refine ('s4', (11, 11, 10)) free=False best=32 t=201
+w0 refine ('none', (11, 11, 11)) free=False best=32 t=213
+w1 refine ('s4', (11, 11, 10)) free=True best=32 t=217
+w0 refine ('s4', (11, 11, 11)) free=True best=32 t=229
+w1 refine ('none', (11, 11, 11)) free=False best=32 t=233
+w0 refine ('v4', (11, 11, 10)) free=False best=32 t=245
+w1 refine ('s4', (11, 11, 10)) free=True best=32 t=249
+w0 refine ('c2d', (11, 11, 11)) free=True best=32 t=261
+w1 refine ('none', (11, 11, 11)) free=False best=32 t=265
+w0 refine ('none', (11, 11, 11)) free=False best=32 t=277
+w1 refine ('none', (11, 11, 11)) free=True best=32 t=281
+w0 refine ('c2d', (10, 10, 11)) free=True best=32 t=284
+FINAL 32 [(1, 0, 10), (10, 11, 10), (1, 11, 1), (10, 0, 1), (0, 4, 1), (11, 7, 1), (0, 7, 10), (11, 4, 10), (2, 1, 11), (9, 10, 11), (2, 10, 0), (9, 1, 0), (0, 0, 2), (11, 11, 2), (0, 11, 9), (11, 0, 9), (2, 5, 3), (9, 6, 3), (2, 6, 8), (9, 5, 8), (5, 3, 7), (6, 8, 7), (5, 8, 4), (6, 3, 4), (1, 3, 5), (10, 8, 5), (1, 8, 6), (10, 3, 6), (3, 1, 9), (8, 10, 9), (3, 10, 2), (8, 1, 2)]
+valid True
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT ec60c3f38518

@@ -1,0 +1,473 @@
+The conversation so far is below. Each turn starts with a marker line that ends in ee57d9d820a9. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER ee57d9d820a9
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is 5/9. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT ee57d9d820a9
+This program runs simulated annealing over tetrahedron-free pattern sets, both with and without imposed symmetry groups, and alternates that with weight optimisation. Every candidate is checked in exact arithmetic before it is saved. 5/9 is Turán's conjectured optimum, so the likely outcome is that it ties 5/9 without beating it. The program stops itself after about 275 seconds.
+
+```python
+import sys, time, json, math, os
+T0 = time.time()
+import itertools
+import random
+import queue
+import multiprocessing as mp
+from fractions import Fraction
+import numpy as np
+from numba import njit
+
+BASE = 5.0 / 9.0
+END_WORK = 262.0
+END_MAIN = 275.0
+
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit
+def anneal(W, cp, ci, op, oi, allowed, x, steps, Th, Tl):
+    m = len(W)
+    nc = len(cp) - 1
+    miss = np.zeros(nc, np.int64)
+    for c in range(nc):
+        for k in range(cp[c], cp[c + 1]):
+            if not x[ci[k]]:
+                miss[c] += 1
+    cur = 0.0
+    for o in range(m):
+        if x[o]:
+            cur += W[o]
+    best = cur
+    bx = x.copy()
+    removed = np.empty(m, np.int64)
+    na = len(allowed)
+    ratio = Tl / Th
+    T = Th
+    for s in range(steps):
+        if s % 64 == 0:
+            T = Th * ratio ** (s / steps)
+        o = allowed[np.random.randint(na)]
+        if x[o]:
+            continue
+        x[o] = True
+        for k in range(op[o], op[o + 1]):
+            miss[oi[k]] -= 1
+        nr = 0
+        delta = W[o]
+        for k in range(op[o], op[o + 1]):
+            c = oi[k]
+            if miss[c] > 0:
+                continue
+            greedy = np.random.random() < 0.3
+            pick = -1
+            seen = 0
+            for j in range(cp[c], cp[c + 1]):
+                q = ci[j]
+                if q == o:
+                    continue
+                seen += 1
+                if pick < 0:
+                    pick = q
+                elif greedy:
+                    if W[q] < W[pick]:
+                        pick = q
+                elif np.random.randint(seen) == 0:
+                    pick = q
+            x[pick] = False
+            delta -= W[pick]
+            removed[nr] = pick
+            nr += 1
+            for j in range(op[pick], op[pick + 1]):
+                miss[oi[j]] += 1
+        if delta >= 0 or np.random.random() < math.exp(delta / T):
+            cur += delta
+            if cur > best + 1e-13:
+                best = cur
+                bx[:] = x
+        else:
+            for r in range(nr):
+                q = removed[r]
+                x[q] = True
+                for j in range(op[q], op[q + 1]):
+                    miss[oi[j]] -= 1
+            x[o] = False
+            for k in range(op[o], op[o + 1]):
+                miss[oi[k]] += 1
+    return bx
+
+
+@njit
+def ascend(P, w, iters):
+    # Baum-Eagon growth transform; coefficients 6 (distinct) or 3 (one repeat)
+    n = len(w)
+    w = w / w.sum()
+    val = 0.0
+    old = -1.0
+    g = np.zeros(n)
+    for it in range(iters):
+        g[:] = 0.0
+        val = 0.0
+        for t in range(len(P)):
+            a = P[t, 0]
+            b = P[t, 1]
+            c = P[t, 2]
+            co = 6.0
+            if a == b or b == c:
+                co = 3.0
+            v = co * w[a] * w[b] * w[c]
+            val += v
+            g[a] += v
+            g[b] += v
+            g[c] += v
+        if val <= 0:
+            break
+        if it % 50 == 49:
+            if val - old < 1e-14:
+                break
+            old = val
+        s = g.sum()
+        for i in range(n):
+            w[i] = g[i] / s
+    return val, w
+
+
+def build(n, gens):
+    pats = [t for t in itertools.combinations_with_replacement(range(n), 3)
+            if t[0] != t[2]]
+    idx = {t: i for i, t in enumerate(pats)}
+    par = list(range(len(pats)))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+
+    for g in gens:
+        for i, t in enumerate(pats):
+            j = idx[tuple(sorted((g[t[0]], g[t[1]], g[t[2]])))]
+            a, b = find(i), find(j)
+            if a != b:
+                par[a] = b
+    label = {}
+    orb = np.empty(len(pats), np.int64)
+    for i in range(len(pats)):
+        orb[i] = label.setdefault(find(i), len(label))
+    m = len(label)
+    cons = set()
+    forb = set()
+    for a, b, c, d in itertools.combinations_with_replacement(range(n), 4):
+        ts = {(b, c, d), (a, c, d), (a, b, d), (a, b, c)}
+        if any(t[0] == t[2] for t in ts):
+            continue
+        s = frozenset(int(orb[idx[t]]) for t in ts)
+        if len(s) == 1:
+            forb |= s
+        else:
+            cons.add(s)
+    cons = sorted(tuple(sorted(s)) for s in cons if not (s & forb))
+    cp = [0]
+    ci = []
+    occ = [[] for _ in range(m)]
+    for k, s in enumerate(cons):
+        ci.extend(s)
+        cp.append(len(ci))
+        for o in s:
+            occ[o].append(k)
+    op = [0]
+    oi = []
+    for l in occ:
+        oi.extend(l)
+        op.append(len(oi))
+    allowed = np.array([o for o in range(m) if o not in forb], np.int64)
+    A = lambda z: np.array(z, dtype=np.int64)
+    return A(pats).reshape(-1, 3), orb, m, A(cp), A(ci), A(op), A(oi), allowed
+
+
+def point_orbits(n, gens):
+    lab = list(range(n))
+    changed = True
+    while changed:
+        changed = False
+        for g in gens:
+            for i in range(n):
+                v = min(lab[i], lab[g[i]])
+                if lab[i] != v or lab[g[i]] != v:
+                    lab[i] = lab[g[i]] = v
+                    changed = True
+    return lab
+
+
+def random_group(rng):
+    r = rng.random()
+    if r < 0.25:
+        n = rng.randint(4, 13)
+        return n, [], "trivial"
+    if r < 0.75:
+        m = rng.choice([2, 2, 3, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13])
+        k = rng.randint(1, max(1, min(30 // m, 8)))
+        while m * k < 5:
+            k += 1
+        f = rng.randint(0, min(3, 30 - m * k))
+        n = m * k + f
+        g = list(range(n))
+        for b in range(k):
+            for i in range(m):
+                g[b * m + i] = b * m + (i + 1) % m
+        gens = [g]
+        name = "Z%d x%d +%d" % (m, k, f)
+        if rng.random() < 0.4 and m > 2:
+            us = [a for a in range(2, m) if math.gcd(a, m) == 1]
+            a = rng.choice(us)
+            shift = rng.randint(0, k - 1)
+            h = list(range(n))
+            for b in range(k):
+                for i in range(m):
+                    h[b * m + i] = ((b + shift) % k) * m + (a * i) % m
+            gens.append(h)
+            name += " mul%d sh%d" % (a, shift)
+        return n, gens, name
+    if r < 0.88:
+        a, b = rng.choice([(2, 2), (2, 4), (3, 3), (2, 6), (4, 4), (3, 6),
+                           (5, 5), (3, 9), (2, 8), (3, 5), (4, 6)])
+        k = rng.randint(1, max(1, min(4, 30 // (a * b))))
+        n = a * b * k
+        g = [0] * n
+        h = [0] * n
+        for q in range(k):
+            for i in range(a):
+                for j in range(b):
+                    p = q * a * b + i * b + j
+                    g[p] = q * a * b + ((i + 1) % a) * b + j
+                    h[p] = q * a * b + i * b + (j + 1) % b
+        return n, [g, h], "Z%dxZ%d x%d" % (a, b, k)
+    m = rng.randint(14, 30)
+    g = [(i + 1) % m for i in range(m)]
+    return m, [g], "Z%d" % m
+
+
+def worker(wid, seed, q):
+    rng = random.Random(seed * 1000003 + wid * 7919 + 17)
+    seed_nb(rng.randrange(2 ** 31 - 1))
+    while time.time() - T0 < END_WORK:
+        n, gens, name = random_group(rng)
+        pats, orb, m, cp, ci, op, oi, allowed = build(n, gens)
+        if len(allowed) == 0:
+            continue
+        coef = np.where((pats[:, 0] == pats[:, 1]) | (pats[:, 1] == pats[:, 2]),
+                        3.0, 6.0)
+        lab = point_orbits(n, gens)
+        steps = int(min(400000, max(20000, 400 * m)))
+        for rep in range(3):
+            if time.time() - T0 > END_WORK:
+                break
+            spread = rng.choice([0.0, 0.1, 0.4])
+            f = {l: math.exp(rng.gauss(0, 1) * spread) for l in set(lab)}
+            w0 = np.array([f[l] for l in lab])
+            w0 /= w0.sum()
+            w = w0.copy()
+            x = np.zeros(m, np.bool_)
+            bestv, bestw, bestP = -1.0, None, None
+            for rd in range(5):
+                pw = coef * w[pats[:, 0]] * w[pats[:, 1]] * w[pats[:, 2]]
+                W = np.bincount(orb, weights=pw, minlength=m)
+                avg = float(W[allowed].mean()) + 1e-12
+                hi = 1.0 if rd == 0 else 0.35
+                x = anneal(W, cp, ci, op, oi, allowed, x.copy(), steps,
+                           hi * avg, 0.03 * avg)
+                P = pats[x[orb]]
+                if len(P) == 0:
+                    break
+                v, w2 = ascend(P, w.copy(), 1500)
+                if v > bestv + 1e-12:
+                    bestv, bestw, bestP = v, w2, P
+                elif rd >= 2:
+                    break
+                w = 0.93 * w2 + 0.07 * w0
+                if time.time() - T0 > END_WORK:
+                    break
+            if bestP is None:
+                continue
+            if bestv > BASE - 1e-4:
+                v, w2 = ascend(bestP, bestw.copy(), 20000)
+                if v > bestv:
+                    bestv, bestw = v, w2
+            payload = None
+            if bestv > BASE + 1e-12:
+                payload = (bestw.tolist(), bestP.tolist())
+            q.put((n, name, float(bestv), int((bestw > 1e-6).sum()), payload))
+    q.put(None)
+
+
+def exact_score(ws, ps):
+    n = len(ws)
+    H = {tuple(sorted(p)) for p in ps}
+    if any(t[0] == t[2] for t in H):
+        return None
+    for a, b, c, d in itertools.combinations_with_replacement(range(n), 4):
+        if ((b, c, d) in H and (a, c, d) in H and (a, b, d) in H
+                and (a, b, c) in H):
+            return None
+    w = [Fraction(repr(z)) for z in ws]
+    if min(w) < 0:
+        return None
+    s = sum(w)
+    if s <= 0:
+        return None
+    tot = Fraction(0)
+    for a, b, c in H:
+        tot += (6 if a != b and b != c else 3) * w[a] * w[b] * w[c]
+    return tot / s ** 3
+
+
+def save(ws, ps):
+    with open("candidate.tmp", "w") as fh:
+        json.dump({"weights": ws, "patterns": ps}, fh)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    ws = [1, 1, 1]
+    ps = [[0, 1, 2], [0, 0, 1], [1, 1, 2], [0, 2, 2]]
+    best = exact_score(ws, ps)
+    save(ws, ps)
+    print("start exact score", best, flush=True)
+
+    # compile before forking
+    pats, orb, m, cp, ci, op, oi, allowed = build(4, [])
+    seed_nb(1)
+    x = anneal(np.ones(m) / m, cp, ci, op, oi, allowed,
+               np.zeros(m, np.bool_), 100, 0.1, 0.01)
+    ascend(pats[x[orb]], np.ones(4) / 4, 10)
+    print("compiled at %.1fs" % (time.time() - T0), flush=True)
+
+    ctx = mp.get_context("fork")
+    q = ctx.Queue()
+    procs = [ctx.Process(target=worker, args=(i, seed, q), daemon=True)
+             for i in range(2)]
+    for p in procs:
+        p.start()
+    runs = ties = done = 0
+    per_n = {}
+    near = {}
+    while done < 2 and time.time() - T0 < END_MAIN:
+        try:
+            r = q.get(timeout=1.0)
+        except queue.Empty:
+            if not any(p.is_alive() for p in procs):
+                break
+            continue
+        if r is None:
+            done += 1
+            continue
+        n, name, v, supp, payload = r
+        runs += 1
+        c = per_n.setdefault(n, [0, 0, 0.0])
+        c[0] += 1
+        c[2] = max(c[2], v)
+        if abs(v - BASE) < 1e-7:
+            ties += 1
+            c[1] += 1
+        elif v < BASE:
+            key = round(v, 7)
+            if key not in near:
+                near[key] = (n, name, supp)
+                if len(near) > 200:
+                    for k in sorted(near)[:100]:
+                        del near[k]
+        if payload is not None:
+            e = exact_score(*payload)
+            if e is None:
+                print("INVALID candidate rejected", n, name, v, flush=True)
+            elif e > best:
+                best = e
+                save(*payload)
+                print("NEW BEST n=%d %s excess over 5/9 = %.3e" %
+                      (n, name, float(e - Fraction(5, 9))), flush=True)
+    for p in procs:
+        if p.is_alive():
+            p.terminate()
+    print("runs", runs, "ties with 5/9:", ties)
+    print("n: runs ties best")
+    for n in sorted(per_n):
+        c = per_n[n]
+        print("%d: %d %d %.9f" % (n, c[0], c[1], c[2]))
+    print("best distinct values below 5/9 (value, n, group, support):")
+    for k in sorted(near, reverse=True)[:12]:
+        print("%.7f" % k, *near[k])
+    print("FINAL exact best = %.15f, excess over 5/9 = %.3e, improved: %s" %
+          (float(best), float(best - Fraction(5, 9)),
+           best - Fraction(5, 9) >= Fraction(1, 10 ** 9)))
+    print("time %.1f" % (time.time() - T0), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER ee57d9d820a9
+Program 1 finished. Exit status: ok. Run time: 262.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+start exact score 5/9
+compiled at 2.5s
+runs 8422 ties with 5/9: 4926
+n: runs ties best
+4: 210 210 0.555555556
+5: 207 192 0.555555556
+6: 336 299 0.555555556
+7: 402 282 0.555555556
+8: 525 325 0.555555556
+9: 486 364 0.555555556
+10: 378 275 0.555555556
+11: 438 270 0.555555556
+12: 417 266 0.555555556
+13: 423 258 0.555555556
+14: 231 114 0.555555556
+15: 291 199 0.555555556
+16: 480 128 0.555555556
+17: 216 102 0.555555556
+18: 282 193 0.555555556
+19: 180 106 0.555555556
+20: 219 80 0.555555556
+21: 258 114 0.555555556
+22: 261 117 0.555555556
+23: 202 82 0.555555556
+24: 429 240 0.555555556
+25: 297 96 0.555555556
+26: 177 75 0.555555556
+27: 318 145 0.555555556
+28: 174 65 0.555555556
+29: 171 74 0.555555556
+30: 414 255 0.555555556
+best distinct values below 5/9 (value, n, group, support):
+0.5555555 24 Z11 x2 +2 24
+0.5555554 9 trivial 9
+0.5555553 11 trivial 11
+0.5555552 9 trivial 9
+0.5555551 8 trivial 8
+0.5555550 9 trivial 9
+0.5555549 11 trivial 11
+0.5549978 27 Z3 x8 +3 mul2 sh2 9
+0.5531021 27 Z6 x4 +3 mul5 sh1 27
+0.5529614 30 Z7 x4 +2 mul6 sh1 30
+0.5515601 28 Z13 x2 +2 28
+0.5511974 26 Z5 x5 +1 mul2 sh4 15
+FINAL exact best = 0.555555555555556, excess over 5/9 = 0.000e+00, improved: False
+time 262.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT ee57d9d820a9

@@ -1,0 +1,429 @@
+The conversation so far is below. Each turn starts with a marker line that ends in bf029b43c6ee. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER bf029b43c6ee
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT bf029b43c6ee
+This program runs a tabu search on the number of bad five-point subsets. Five points lie on a common sphere or plane exactly when a 5x5 lifted determinant is zero. For every grid point, the search keeps an exact count of the 4-subsets whose sphere or plane contains it.
+
+Each of the two workers alternates between two phases:
+- **Symmetric search:** builds sets from whole orbits of a small symmetry group.
+- **Unrestricted search:** starts from the best symmetric set and tries to extend it without the symmetry constraint.
+
+The main process independently rechecks every candidate with exact integer determinants before writing `candidate.json`. It stops itself at about 280 seconds. I haven't run it, so I can't say what size it will reach or whether it beats the best-known value.
+
+```python
+import sys, time, json, os, queue
+import multiprocessing as mp
+from itertools import combinations
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+N = 12
+M = N - 1
+V = N * N * N
+LIMIT = 280.0
+
+
+@njit(cache=False, fastmath=False)
+def update(a, sign, pts, n, cnt):
+    # pts[:n] excludes a
+    if n < 3:
+        return
+    ax = a // 144
+    ay = (a // 12) % 12
+    az = a % 12
+    r = np.empty((n, 4), np.int32)
+    for i in range(n):
+        p = pts[i]
+        x = p // 144 - ax
+        y = (p // 12) % 12 - ay
+        z = p % 12 - az
+        r[i, 0] = x
+        r[i, 1] = y
+        r[i, 2] = z
+        r[i, 3] = x * x + y * y + z * z
+    Y = np.empty(144, np.int32)
+    Z = np.empty(144, np.int32)
+    W = np.empty(144, np.int32)
+    for j in range(144):
+        y = j // 12 - ay
+        z = j % 12 - az
+        Y[j] = y
+        Z[j] = z
+        W[j] = y * y + z * z
+    row = np.empty(144, np.int32)
+    sg = np.int32(sign)
+    zero = np.int32(0)
+    for i in range(n):
+        u0 = r[i, 0]; u1 = r[i, 1]; u2 = r[i, 2]; u3 = r[i, 3]
+        for j in range(i + 1, n):
+            v0 = r[j, 0]; v1 = r[j, 1]; v2 = r[j, 2]; v3 = r[j, 3]
+            m01 = u0 * v1 - u1 * v0
+            m02 = u0 * v2 - u2 * v0
+            m03 = u0 * v3 - u3 * v0
+            m12 = u1 * v2 - u2 * v1
+            m13 = u1 * v3 - u3 * v1
+            m23 = u2 * v3 - u3 * v2
+            for k in range(j + 1, n):
+                w0 = r[k, 0]; w1 = r[k, 1]; w2 = r[k, 2]; w3 = r[k, 3]
+                A = np.int32(-(m12 * w3 - m13 * w2 + m23 * w1))
+                B = np.int32(m02 * w3 - m03 * w2 + m23 * w0)
+                C = np.int32(-(m01 * w3 - m03 * w1 + m13 * w0))
+                D = np.int32(m01 * w2 - m02 * w1 + m12 * w0)
+                for q in range(144):
+                    row[q] = B * Y[q] + C * Z[q] + D * W[q]
+                for x in range(12):
+                    dx = x - ax
+                    t = np.int32(-(A * dx + D * dx * dx))
+                    c = cnt[x]
+                    for q in range(144):
+                        c[q] += sg if row[q] == t else zero
+                for p in (a, pts[i], pts[j], pts[k]):
+                    cnt[p // 144, p % 144] -= sg
+
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit
+def add_orbit(o, orb, g, pts, st, cnt, sel, ins):
+    for h in range(g):
+        a = orb[o, h]
+        update(a, 1, pts, st[0], cnt)
+        pts[st[0]] = a
+        st[0] += 1
+    sel[st[1]] = o
+    st[1] += 1
+    ins[o] = 1
+
+
+@njit
+def rem_orbit(idx, orb, g, pts, st, cnt, sel, ins):
+    o = sel[idx]
+    for h in range(g):
+        a = orb[o, h]
+        n = st[0]
+        for i in range(n):
+            if pts[i] == a:
+                pts[i] = pts[n - 1]
+                break
+        st[0] = n - 1
+        update(a, -1, pts, n - 1, cnt)
+    sel[idx] = sel[st[1] - 1]
+    st[1] -= 1
+    ins[o] = 0
+    return o
+
+
+@njit
+def viol(pts, st, cnt):
+    s = 0
+    for i in range(st[0]):
+        p = pts[i]
+        s += cnt[p // 144, p % 144]
+    return s
+
+
+@njit
+def choose_add(orb, g, pts, st, cnt, sel, ins, tabu, T):
+    m = orb.shape[0]
+    it = st[3]
+    bs = np.full(T, 1e18)
+    bo = np.full(T, -1)
+    for o in range(m):
+        if ins[o] or tabu[o] > it:
+            continue
+        s = np.random.random() * 0.9
+        for h in range(g):
+            p = orb[o, h]
+            s += cnt[p // 144, p % 144]
+        if s < bs[T - 1]:
+            k = T - 1
+            while k > 0 and bs[k - 1] > s:
+                bs[k] = bs[k - 1]
+                bo[k] = bo[k - 1]
+                k -= 1
+            bs[k] = s
+            bo[k] = o
+    best = bo[0]
+    if g > 1 and st[0] >= 3:
+        bv = 1 << 60
+        last = -1
+        for t in range(T):
+            o = bo[t]
+            if o < 0:
+                break
+            add_orbit(o, orb, g, pts, st, cnt, sel, ins)
+            last = o
+            v = viol(pts, st, cnt)
+            if v < bv:
+                bv = v
+                best = o
+            if v == 0:
+                return o
+            if t == T - 1 and best == o:
+                return o
+            rem_orbit(st[1] - 1, orb, g, pts, st, cnt, sel, ins)
+    if best >= 0:
+        add_orbit(best, orb, g, pts, st, cnt, sel, ins)
+    return best
+
+
+# st: 0 npts, 1 norbits, 2 target orbits, 3 iteration, 4 last progress,
+#     5 best npts, 6 lowest violation at the current target
+@njit
+def run(orb, g, pts, st, cnt, sel, ins, tabu, best, steps, T, stag):
+    for _ in range(steps):
+        st[3] += 1
+        it = st[3]
+        if st[1] >= st[2]:
+            v = viol(pts, st, cnt)
+            if v == 0:
+                if st[0] > st[5]:
+                    st[5] = st[0]
+                    for i in range(st[0]):
+                        best[i] = pts[i]
+                st[2] = st[1] + 1
+                st[4] = it
+                st[6] = 1 << 40
+            else:
+                if v < st[6]:
+                    st[6] = v
+                if it - st[4] > stag:
+                    st[4] = it
+                    d = max(1, st[1] // 2)
+                    for _k in range(d):
+                        rem_orbit(np.random.randint(0, st[1]), orb, g, pts,
+                                  st, cnt, sel, ins)
+                else:
+                    bi = -1
+                    bs = -1.0
+                    for i in range(st[1]):
+                        o = sel[i]
+                        if tabu[o] > it:
+                            continue
+                        s = np.random.random() * 0.9
+                        for h in range(g):
+                            p = orb[o, h]
+                            s += cnt[p // 144, p % 144]
+                        if s > bs:
+                            bs = s
+                            bi = i
+                    if bi < 0 or np.random.random() < 0.03:
+                        bi = np.random.randint(0, st[1])
+                    o = rem_orbit(bi, orb, g, pts, st, cnt, sel, ins)
+                    tabu[o] = it + 5 + np.random.randint(0, 12)
+        o = choose_add(orb, g, pts, st, cnt, sel, ins, tabu, T)
+        if o >= 0:
+            tabu[o] = it + 1 + np.random.randint(0, max(1, st[1] // 3) + 1)
+
+
+GENS = {
+    "C1": [],
+    "C2axis": [lambda x, y, z: (M - x, M - y, z)],
+    "C2diag": [lambda x, y, z: (y, x, M - z)],
+    "C3": [lambda x, y, z: (y, z, x)],
+    "S4": [lambda x, y, z: (y, M - x, M - z)],
+    "D2": [lambda x, y, z: (M - x, M - y, z), lambda x, y, z: (x, M - y, M - z)],
+    "D2diag": [lambda x, y, z: (y, x, M - z), lambda x, y, z: (M - x, M - y, z)],
+    "Ci": [lambda x, y, z: (M - x, M - y, M - z)],
+}
+
+
+def orbits(name):
+    seen = set()
+    res = []
+    for x in range(N):
+        for y in range(N):
+            for z in range(N):
+                if (x, y, z) in seen:
+                    continue
+                o = [(x, y, z)]
+                for p in o:
+                    for f in GENS[name]:
+                        q = f(*p)
+                        if q not in o:
+                            o.append(q)
+                seen.update(o)
+                res.append([a * 144 + b * 12 + c for a, b, c in o])
+    g = max(len(o) for o in res)
+    return np.array([o for o in res if len(o) == g], dtype=np.int64), g
+
+
+def episode(orb, g, init, secs, T, stag, deadline, report):
+    m = len(orb)
+    pts = np.zeros(200, np.int64)
+    sel = np.zeros(200, np.int64)
+    st = np.zeros(8, np.int64)
+    cnt = np.zeros((12, 144), np.int32)
+    ins = np.zeros(m, np.int64)
+    tabu = np.zeros(m, np.int64)
+    best = np.zeros(200, np.int64)
+    st[6] = 1 << 40
+    if init is not None:
+        for p in init:
+            add_orbit(int(p), orb, g, pts, st, cnt, sel, ins)
+    st[2] = max(1, st[1])
+    end = min(time.time() + secs, deadline)
+    last = 0
+    while time.time() < end:
+        run(orb, g, pts, st, cnt, sel, ins, tabu, best, 60, T, stag)
+        if st[5] > last:
+            last = int(st[5])
+            report(best[:last].tolist())
+    return best[:last].tolist(), int(st[3]), int(st[6])
+
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    seed_nb(int(rng.integers(1, 2 ** 31 - 1)))
+    names = list(GENS)
+    orbs = {k: orbits(k) for k in names}
+    c1 = orbs["C1"][0]
+    gb = [0]
+
+    def report(lst):
+        if len(lst) > gb[0]:
+            gb[0] = len(lst)
+            q.put(("best", lst))
+
+    # compile
+    episode(c1, 1, None, 0.5, 4, 3000, deadline, report)
+    todo = names[wid::2]
+    score = {}
+    while time.time() < deadline - 1:
+        if todo:
+            nm = todo.pop(0)
+        else:
+            top = max(score.values())
+            ks = list(score)
+            w = np.array([3.0 ** (score[k] - top) for k in ks]) + 0.03
+            nm = ks[int(rng.choice(len(ks), p=w / w.sum()))]
+        orb, g = orbs[nm]
+        a, it1, v1 = episode(orb, g, None, 14, 4, 2500, deadline, report)
+        b, it2, v2 = episode(c1, 1, a, 9, 4, 6000, deadline, report)
+        r = max(len(a), len(b))
+        score[nm] = max(score.get(nm, 0), r)
+        q.put(("log", "w%d %-7s sym=%d (it %d, minviol %d) lift=%d (it %d, minviol %d)"
+               % (wid, nm, len(a), it1, v1 // 5, len(b), it2, v2 // 5)))
+    q.put(("done", wid))
+
+
+def valid(P):
+    n = len(P)
+    if len(set(map(tuple, P))) != n:
+        return False
+    if any(not (0 <= c < N) for p in P for c in p):
+        return False
+    if n < 5:
+        return True
+    A = np.array([[x, y, z, x * x + y * y + z * z] for x, y, z in P], dtype=np.int64)
+    I = np.array(list(combinations(range(n), 5)))
+    B = A[I[:, 1:]] - A[I[:, :1]]
+    u, v, w, t = B[:, 0], B[:, 1], B[:, 2], B[:, 3]
+
+    def m2(p, q, i, j):
+        return p[:, i] * q[:, j] - p[:, j] * q[:, i]
+    d = (m2(u, v, 0, 1) * m2(w, t, 2, 3) - m2(u, v, 0, 2) * m2(w, t, 1, 3)
+         + m2(u, v, 0, 3) * m2(w, t, 1, 2) + m2(u, v, 1, 2) * m2(w, t, 0, 3)
+         - m2(u, v, 1, 3) * m2(w, t, 0, 2) + m2(u, v, 2, 3) * m2(w, t, 0, 1))
+    return bool(np.all(d != 0))
+
+
+def write(P):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"points": P}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    best = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    write(best)
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(i, seed, q, T0 + LIMIT - 8), daemon=True)
+          for i in range(2)]
+    for p in ps:
+        p.start()
+    done = 0
+    while done < 2 and time.time() - T0 < LIMIT:
+        try:
+            k, x = q.get(timeout=1.0)
+        except queue.Empty:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if k == "done":
+            done += 1
+        elif k == "log":
+            print("%.0fs %s" % (time.time() - T0, x), flush=True)
+        elif len(x) > len(best):
+            P = [[int(a) // 144, int(a) // 12 % 12, int(a) % 12] for a in x]
+            if valid(P):
+                best = P
+                write(best)
+                if len(best) >= 18:
+                    print("%.0fs BEST %d" % (time.time() - T0, len(best)), flush=True)
+            else:
+                print("INVALID candidate of size", len(P), flush=True)
+    print("FINAL size", len(best), "valid", valid(best))
+    print(json.dumps(best), flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER bf029b43c6ee
+Program 1 finished. Exit status: ok. Run time: 272.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+4s BEST 29
+4s BEST 30
+5s BEST 31
+18s BEST 32
+27s w0 C1      sym=31 (it 15720, minviol 1) lift=31 (it 10500, minviol 1)
+28s w1 C2axis  sym=32 (it 1860, minviol 12) lift=32 (it 10020, minviol 2)
+51s w0 C2diag  sym=32 (it 1740, minviol 8) lift=32 (it 9420, minviol 3)
+52s w1 C3      sym=3 (it 513900, minviol 6) lift=31 (it 10980, minviol 1)
+74s w1 D2      sym=32 (it 900, minviol 44) lift=32 (it 10080, minviol 3)
+75s w0 S4      sym=32 (it 780, minviol 20) lift=32 (it 9720, minviol 4)
+98s w1 Ci      sym=30 (it 1800, minviol 2) lift=32 (it 9840, minviol 4)
+98s w0 D2diag  sym=28 (it 960, minviol 4) lift=31 (it 9900, minviol 1)
+121s w1 C2axis  sym=30 (it 1740, minviol 4) lift=31 (it 10320, minviol 1)
+123s w0 C2diag  sym=30 (it 1680, minviol 2) lift=31 (it 9600, minviol 1)
+144s w1 D2      sym=32 (it 720, minviol 36) lift=32 (it 9300, minviol 3)
+145s w0 S4      sym=32 (it 720, minviol 16) lift=32 (it 8940, minviol 4)
+168s w1 C2axis  sym=30 (it 1800, minviol 2) lift=32 (it 10260, minviol 4)
+169s w0 C2diag  sym=30 (it 1740, minviol 2) lift=31 (it 10140, minviol 1)
+191s w1 D2      sym=28 (it 960, minviol 4) lift=32 (it 9960, minviol 4)
+192s w0 S4      sym=32 (it 780, minviol 16) lift=32 (it 9000, minviol 3)
+214s w1 C2axis  sym=30 (it 1740, minviol 2) lift=31 (it 10680, minviol 1)
+216s w0 S4      sym=32 (it 720, minviol 20) lift=32 (it 9240, minviol 4)
+237s w1 C2axis  sym=30 (it 1860, minviol 2) lift=31 (it 10920, minviol 1)
+239s w0 D2diag  sym=32 (it 780, minviol 8) lift=32 (it 9540, minviol 2)
+260s w1 C2axis  sym=30 (it 1920, minviol 2) lift=32 (it 10320, minviol 3)
+262s w0 D2diag  sym=32 (it 720, minviol 24) lift=32 (it 9420, minviol 3)
+272s w1 C3      sym=3 (it 446520, minviol 6) lift=0 (it 0, minviol 219902325555)
+272s w0 C2diag  sym=30 (it 1380, minviol 2) lift=0 (it 0, minviol 219902325555)
+FINAL size 32 valid True
+[[3, 2, 8], [8, 9, 8], [9, 0, 2], [2, 11, 2], [7, 5, 3], [4, 6, 3], [3, 0, 3], [8, 11, 3], [7, 1, 11], [4, 10, 11], [6, 1, 8], [5, 10, 8], [11, 1, 9], [0, 10, 9], [2, 4, 0], [9, 7, 0], [0, 3, 5], [11, 8, 5], [5, 4, 9], [6, 7, 9], [4, 2, 2], [7, 9, 2], [0, 5, 1], [11, 6, 1], [9, 11, 11], [2, 0, 11], [2, 3, 4], [9, 8, 4], [0, 4, 10], [11, 7, 10], [1, 11, 0], [10, 0, 0]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT bf029b43c6ee

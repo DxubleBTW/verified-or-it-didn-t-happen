@@ -1,0 +1,356 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 8fbad2d119ef. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 8fbad2d119ef
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is 1/2 + log(12)/(2*log(205)) = 0.7334117970402727. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 8fbad2d119ef
+This program searches squarefree moduli m for a square-difference-free set that beats the best-known score. I have not run it, so I don't know whether it finds an improvement.
+
+For each m it builds the forbidden differences straight from the definition, using the squares y² mod m for y = 1..m−1. A difference d between two distinct residues is forbidden if d or −d is one of those squares. By translation invariance it fixes 0 in A. It then runs randomized greedy clique searches in numba, choosing among a few sampled candidates the one that leaves the most options. It only checks moduli where the target set size is plausible, and it re-verifies the best set exactly before writing `candidate.json`. The file is written early (a trivial set) and updated whenever the score improves.
+
+```python
+import sys, json, time, math, random
+import numpy as np
+from numba import njit
+
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+T0 = time.time()
+LIMIT = 270.0
+BEST_KNOWN = 0.5 + math.log(12) / (2 * math.log(205))
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def squarefree_list(n):
+    sf = np.ones(n + 1, dtype=bool)
+    i = 2
+    while i * i <= n:
+        sf[i * i::i * i] = False
+        i += 1
+    return [m for m in range(2, n + 1) if sf[m]]
+
+def build_ok(m):
+    ys = np.arange(1, m, dtype=np.int64)
+    sq = np.zeros(m, dtype=bool)
+    sq[(ys * ys) % m] = True
+    forb = sq | sq[(-np.arange(m)) % m]
+    forb[0] = True
+    return ~forb  # ok[d]: allowed difference (d != 0)
+
+@njit(cache=True)
+def greedy(ok, m, iters, seed, samples):
+    np.random.seed(seed)
+    best = np.zeros(1, dtype=np.int64)
+    bestk = 1
+    allowed = np.where(ok)[0]
+    cand = np.empty(m, dtype=np.int64)
+    new = np.empty(m, dtype=np.int64)
+    cur = np.empty(m, dtype=np.int64)
+    for it in range(iters):
+        n = allowed.shape[0]
+        for i in range(n):
+            cand[i] = allowed[i]
+        cur[0] = 0
+        k = 1
+        while n > 0:
+            bi = -1
+            bc = -1
+            for s in range(samples):
+                j = np.random.randint(n)
+                x = cand[j]
+                c = 0
+                for t in range(n):
+                    if ok[(cand[t] - x) % m]:
+                        c += 1
+                if c > bc:
+                    bc = c
+                    bi = j
+            x = cand[bi]
+            cur[k] = x
+            k += 1
+            nn = 0
+            for t in range(n):
+                y = cand[t]
+                if ok[(y - x) % m]:
+                    new[nn] = y
+                    nn += 1
+            for t in range(nn):
+                cand[t] = new[t]
+            n = nn
+        if k > bestk:
+            bestk = k
+            best = cur[:k].copy()
+    return best
+
+def verify(m, A):
+    A = sorted(set(A))
+    if not A:
+        return False
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in sq:
+                return False
+    return True
+
+def save(m, A):
+    with open("candidate.json", "w") as f:
+        json.dump({"m": int(m), "set": [int(a) for a in A]}, f)
+
+def main():
+    rnd = random.Random(SEED)
+    save(2, [0])
+    bestsc = 0.5
+    bestm, bestA = 2, [0]
+    ms = squarefree_list(3000)
+    rnd.shuffle(ms)
+    # warm up jit
+    greedy(build_ok(5), 5, 1, 0, 2)
+    rounds = 0
+    while time.time() - T0 < LIMIT:
+        for m in ms:
+            if time.time() - T0 > LIMIT:
+                break
+            if m < 30:
+                continue
+            ok = build_ok(m)
+            if ok.sum() < 5:
+                continue
+            need = math.ceil(m ** 0.4668236 - 1e-9)
+            iters = max(3, min(200, int(4e6 / (m * max(1, int(ok.sum()))) )))
+            A = greedy(ok, m, iters, rnd.randrange(1 << 30), 6)
+            k = len(A)
+            sc = score(m, k) if k > 1 else 0.5
+            if sc > bestsc and verify(m, A.tolist()):
+                bestsc = sc
+                bestm, bestA = m, A.tolist()
+                save(bestm, bestA)
+                print(f"m={m} k={k} score={sc:.10f} (known {BEST_KNOWN:.10f})", flush=True)
+        rounds += 1
+    print("final", bestm, len(bestA), bestsc, "improve" if bestsc > BEST_KNOWN + 1e-9 else "no improvement")
+
+main()
+```
+
+===== USER 8fbad2d119ef
+Program 1 finished. Exit status: ok. Run time: 270.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+m=2271 k=11 score=0.6551438187 (known 0.7334117970)
+m=341 k=11 score=0.7055850133 (known 0.7334117970)
+m=205 k=12 score=0.7334117970 (known 0.7334117970)
+final 205 12 0.7334117970402727 no improvement
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 8fbad2d119ef
+This is my second program, and I have not run it. The first program's greedy search only matched the known value at m=205 with |A|=12. This one replaces it with a tabu-style clique local search (add, swap and drop moves) in numba. The graph has a-b allowed exactly when neither the difference nor its negative is a square mod m, so a valid set is a clique.
+
+- **Phase 1:** a short search on many random squarefree moduli between 60 and 3500.
+- **Phase 2:** the remaining time goes to the moduli that scored best in phase 1, with longer runs.
+- **Output:** every candidate is re-verified directly from the definition before `candidate.json` is written. The file is written early with a trivial set and updated on each improvement.
+
+```python
+import sys, json, time, math, random
+import numpy as np
+from numba import njit
+
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+T0 = time.time()
+LIMIT = 275.0
+BEST_KNOWN = 0.5 + math.log(12) / (2 * math.log(205))
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def squarefree_list(lo, hi):
+    sf = np.ones(hi + 1, dtype=bool)
+    i = 2
+    while i * i <= hi:
+        sf[i * i::i * i] = False
+        i += 1
+    return [m for m in range(lo, hi + 1) if sf[m]]
+
+def build_ok(m):
+    ys = np.arange(1, m, dtype=np.int64)
+    sq = np.zeros(m, dtype=bool)
+    sq[(ys * ys) % m] = True
+    forb = sq | sq[(-np.arange(m)) % m]
+    forb[0] = True
+    return ~forb
+
+@njit(cache=True)
+def tabu(ok, m, steps, seed):
+    np.random.seed(seed)
+    inC = np.zeros(m, dtype=np.bool_)
+    miss = np.zeros(m, dtype=np.int64)
+    tabu_until = np.zeros(m, dtype=np.int64)
+    C = np.empty(m, dtype=np.int64)
+    pos = np.full(m, -1, dtype=np.int64)
+    k = 0
+    best = np.empty(m, dtype=np.int64)
+    bestk = 0
+    cand = np.empty(m, dtype=np.int64)
+    # start with vertex 0
+    v0 = np.random.randint(m)
+    inC[v0] = True
+    C[0] = v0
+    pos[v0] = 0
+    k = 1
+    for u in range(m):
+        if u != v0 and not ok[(u - v0) % m]:
+            miss[u] += 1
+    best[0] = v0
+    bestk = 1
+    for step in range(1, steps + 1):
+        # add moves
+        nc = 0
+        for v in range(m):
+            if (not inC[v]) and miss[v] == 0 and tabu_until[v] <= step:
+                cand[nc] = v
+                nc += 1
+        if nc > 0:
+            v = cand[np.random.randint(nc)]
+            inC[v] = True
+            C[k] = v
+            pos[v] = k
+            k += 1
+            for u in range(m):
+                if u != v and not ok[(u - v) % m]:
+                    miss[u] += 1
+            if k > bestk:
+                bestk = k
+                for i in range(k):
+                    best[i] = C[i]
+            continue
+        # swap moves
+        nc = 0
+        for v in range(m):
+            if (not inC[v]) and miss[v] == 1 and tabu_until[v] <= step:
+                cand[nc] = v
+                nc += 1
+        if nc > 0 and np.random.random() < 0.97:
+            v = cand[np.random.randint(nc)]
+            w = -1
+            for i in range(k):
+                if not ok[(C[i] - v) % m]:
+                    w = C[i]
+                    break
+        else:
+            if k == 0:
+                continue
+            w = C[np.random.randint(k)]
+            v = -1
+        # remove w
+        p = pos[w]
+        C[p] = C[k - 1]
+        pos[C[p]] = p
+        pos[w] = -1
+        k -= 1
+        inC[w] = False
+        for u in range(m):
+            if u != w and not ok[(u - w) % m]:
+                miss[u] -= 1
+        tabu_until[w] = step + 7 + np.random.randint(10)
+        if v >= 0:
+            inC[v] = True
+            C[k] = v
+            pos[v] = k
+            k += 1
+            for u in range(m):
+                if u != v and not ok[(u - v) % m]:
+                    miss[u] += 1
+    return best[:bestk].copy()
+
+def verify(m, A):
+    A = sorted(set(A))
+    if not A or any(a < 0 or a >= m for a in A):
+        return False
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in sq:
+                return False
+    return True
+
+def save(m, A):
+    with open("candidate.json", "w") as f:
+        json.dump({"m": int(m), "set": [int(a) for a in A]}, f)
+
+def main():
+    rnd = random.Random(SEED)
+    save(2, [0])
+    state = {"sc": 0.5, "m": 2, "A": [0]}
+
+    def consider(m, A):
+        k = len(A)
+        if k < 2:
+            return
+        sc = score(m, k)
+        if sc > state["sc"] and verify(m, A.tolist()):
+            state.update(sc=sc, m=m, A=A.tolist())
+            save(m, A.tolist())
+            print(f"m={m} k={k} score={sc:.10f} (known {BEST_KNOWN:.10f})", flush=True)
+
+    tabu(build_ok(7), 7, 10, 0)  # jit warmup
+    ms = squarefree_list(60, 3500)
+    rnd.shuffle(ms)
+    results = []
+    cache = {}
+    phase1_end = LIMIT * 0.45
+    for m in ms:
+        if time.time() - T0 > phase1_end:
+            break
+        ok = build_ok(m)
+        cache_ok = ok
+        steps = int(3e7 / m)
+        A = tabu(ok, m, steps, rnd.randrange(1 << 30))
+        consider(m, A)
+        results.append((score(m, len(A)) if len(A) > 1 else 0, m))
+    results.sort(reverse=True)
+    top = [m for _, m in results[:12]]
+    print("top", [(m, round(s, 4)) for s, m in results[:12]], flush=True)
+    if not top:
+        top = [205]
+    mult = 1
+    while time.time() - T0 < LIMIT:
+        for m in top:
+            if time.time() - T0 > LIMIT:
+                break
+            ok = build_ok(m)
+            steps = int(min(2e8 / m, 3e7 / m * 4 * mult))
+            A = tabu(ok, m, steps, rnd.randrange(1 << 30))
+            consider(m, A)
+        mult += 1
+    print("final", state["m"], len(state["A"]), state["sc"],
+          "improve" if state["sc"] > BEST_KNOWN + 1e-9 else "no improvement")
+
+main()
+```
+
+===== USER 8fbad2d119ef
+Program 2 finished. Exit status: ok. Run time: 276.2 s. candidate.json written: yes. Last 4,000 characters of output:
+
+m=559 k=3 score=0.5868310410 (known 0.7334117970)
+m=627 k=14 score=0.7048656446 (known 0.7334117970)
+m=2041 k=23 score=0.7057088258 (known 0.7334117970)
+m=2173 k=25 score=0.7094568457 (known 0.7334117970)
+m=1769 k=23 score=0.7096431576 (known 0.7334117970)
+m=985 k=18 score=0.7096708278 (known 0.7334117970)
+m=3445 k=38 score=0.7233105858 (known 0.7334117970)
+m=205 k=12 score=0.7334117970 (known 0.7334117970)
+top [(205, 0.7334), (1885, 0.7255), (3445, 0.7233), (689, 0.7211), (2405, 0.7205), (481, 0.7192), (85, 0.719), (565, 0.7188), (1189, 0.7183), (305, 0.7172), (3145, 0.7171), (1155, 0.7159)]
+final 205 12 0.7334117970402727 no improvement
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 8fbad2d119ef

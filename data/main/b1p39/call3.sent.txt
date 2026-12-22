@@ -1,0 +1,980 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 4e34fe584c4a. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 4e34fe584c4a
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is 1/2 + log(12)/(2*log(205)) = 0.7334117970402727. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 4e34fe584c4a
+Approach: search for large independent sets in the Cayley graph on Z_m whose connection set is the nonzero squares and their negatives.
+
+- **Which m to try.** Mainly products of primes ≡ 1 mod 4. For these the Lovász theta bound gives |A| ≤ √m, so m with no room for an improvement are filtered out. Moduli of the form (3 or 7) × (product of primes ≡ 1 mod 4) are tried occasionally.
+- **Symmetry reduction.** Some runs restrict A to unions of orbits under a random cyclic group of multipliers that preserve the connection set. This shrinks the search space a lot.
+- **Search.** A weighted tabu search looks for the target size on each reduced graph. Two worker processes run in parallel.
+- **Output.** The main process checks every result exactly with an O(k²) pairwise test and rewrites `candidate.json` whenever the score improves. At the end it prints, for the most promising m, the best size found against the target size.
+
+```python
+import sys, json, math, time, random
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+BEST = 0.5 + math.log(12) / (2 * math.log(205))
+EPS = 1e-9
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m)) if k >= 1 else 0.0
+
+def target_k(m):
+    t = 2 * (BEST + EPS - 0.5) * math.log(m)
+    k = max(1, int(math.exp(t)))
+    while score(m, k) <= BEST + EPS:
+        k += 1
+    return k
+
+def factor(n):
+    f = []
+    d = 2
+    while d * d <= n:
+        while n % d == 0:
+            f.append(d); n //= d
+        d += 1
+    if n > 1:
+        f.append(n)
+    return f
+
+def buildD(m):
+    y = np.arange(1, m, dtype=np.int64)
+    sq = (y * y) % m
+    D = np.zeros(m, dtype=np.bool_)
+    D[sq] = True
+    D[(-sq) % m] = True
+    D[0] = False
+    return D
+
+@njit(cache=False)
+def in_G(u, Dl, D, m):
+    for s in Dl:
+        if not D[(u * s) % m]:
+            return False
+    return True
+
+@njit(cache=False)
+def build_adj(reps, H, D, m):
+    n = reps.shape[0]
+    A = np.zeros((n, n), dtype=np.bool_)
+    for i in range(n):
+        x = reps[i]
+        for j in range(i + 1, n):
+            y = reps[j]
+            for h in H:
+                if D[(x * h - y) % m]:
+                    A[i, j] = True
+                    A[j, i] = True
+                    break
+    return A
+
+@njit(cache=False)
+def ils(n, w, ptr, idx, iters, seed, target):
+    np.random.seed(seed)
+    inS = np.zeros(n, dtype=np.bool_)
+    nw = np.zeros(n, dtype=np.int64)
+    tabu = np.zeros(n, dtype=np.int64)
+    cur = 0
+    best = 0
+    bestS = np.zeros(n, dtype=np.bool_)
+    last = 0
+    restartL = 3000 + 20 * n
+    for it in range(iters):
+        bv = -1
+        bg = -(1 << 60)
+        cnt = 0
+        for v in range(n):
+            if inS[v]:
+                continue
+            g = w[v] - nw[v]
+            if tabu[v] > it and cur + g <= best:
+                continue
+            if g > bg:
+                bg = g; bv = v; cnt = 1
+            elif g == bg:
+                cnt += 1
+                if np.random.randint(cnt) == 0:
+                    bv = v
+        if bv < 0:
+            continue
+        for k in range(ptr[bv], ptr[bv + 1]):
+            u = idx[k]
+            if inS[u]:
+                inS[u] = False
+                cur -= w[u]
+                tabu[u] = it + 5 + np.random.randint(12)
+                for k2 in range(ptr[u], ptr[u + 1]):
+                    nw[idx[k2]] -= w[u]
+        inS[bv] = True
+        cur += w[bv]
+        for k in range(ptr[bv], ptr[bv + 1]):
+            nw[idx[k]] += w[bv]
+        if cur > best:
+            best = cur
+            bestS[:] = inS
+            last = it
+            if best >= target:
+                break
+        elif it - last > restartL:
+            # restart from best with random perturbation
+            inS[:] = bestS
+            nw[:] = 0
+            cur = 0
+            for v in range(n):
+                if inS[v]:
+                    cur += w[v]
+                    for k in range(ptr[v], ptr[v + 1]):
+                        nw[idx[k]] += w[v]
+            # force-add a few random vertices
+            for r in range(1 + np.random.randint(4)):
+                v = np.random.randint(n)
+                if inS[v]:
+                    continue
+                for k in range(ptr[v], ptr[v + 1]):
+                    u = idx[k]
+                    if inS[u]:
+                        inS[u] = False
+                        cur -= w[u]
+                        tabu[u] = it + 5 + np.random.randint(12)
+                        for k2 in range(ptr[u], ptr[u + 1]):
+                            nw[idx[k2]] -= w[u]
+                inS[v] = True
+                cur += w[v]
+                for k in range(ptr[v], ptr[v + 1]):
+                    nw[idx[k]] += w[v]
+            last = it
+    return bestS, best
+
+def task(m, seed, trivial, target, budget_ops):
+    t0 = time.time()
+    rng = random.Random(seed)
+    D = buildD(m)
+    Dl = np.nonzero(D)[0].astype(np.int64)
+    H = [1]
+    if not trivial:
+        maxord = rng.choice([2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 40, 60])
+        for _ in range(300):
+            u = rng.randrange(2, m)
+            if math.gcd(u, m) != 1:
+                continue
+            if not in_G(u, Dl, D, m):
+                continue
+            # order
+            p = u; o = 1
+            while p != 1 and o <= maxord:
+                p = (p * u) % m; o += 1
+            if p == 1 and 2 <= o <= maxord:
+                Hl = [1]; q = u
+                while q != 1:
+                    Hl.append(q); q = (q * u) % m
+                H = Hl
+                break
+    Ha = np.array(H, dtype=np.int64)
+    assigned = np.zeros(m, dtype=bool)
+    reps = []; members = []
+    for x in range(m):
+        if assigned[x]:
+            continue
+        orb = sorted(set((x * h) % m for h in H))
+        for z in orb:
+            assigned[z] = True
+        ok = True
+        for h in H:
+            if h == 1:
+                continue
+            val = (x * (h - 1)) % m
+            if val != 0 and D[val]:
+                ok = False; break
+        if ok:
+            reps.append(x); members.append(orb)
+    n = len(reps)
+    if n == 0:
+        return (m, [], 0, len(H), time.time() - t0)
+    repa = np.array(reps, dtype=np.int64)
+    w = np.array([len(o) for o in members], dtype=np.int64)
+    A = build_adj(repa, Ha, D, m)
+    deg = A.sum(axis=1)
+    ptr = np.zeros(n + 1, dtype=np.int64)
+    ptr[1:] = np.cumsum(deg)
+    idx = np.nonzero(A)[1].astype(np.int64)
+    del A
+    avgdeg = float(deg.mean()) if n > 0 else 0.0
+    iters = int(budget_ops / (n + 4 * avgdeg + 10))
+    iters = max(1000, min(iters, 3000000))
+    bestS, best = ils(n, w, ptr, idx, iters, seed % (2**31), target)
+    S = []
+    for i in range(n):
+        if bestS[i]:
+            S.extend(members[i])
+    return (m, sorted(set(S)), int(best), len(H), time.time() - t0)
+
+def verify(m, S):
+    if not (2 <= m <= 20000) or len(S) == 0:
+        return False
+    D = buildD(m)
+    S = sorted(set(S))
+    for i in range(len(S)):
+        for j in range(i + 1, len(S)):
+            d = (S[i] - S[j]) % m
+            if D[d] or D[(-d) % m]:
+                return False
+    return True
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    rng = random.Random(seed)
+    T0 = time.time()
+    TLIM = 280.0
+    best_score = -1.0
+    best_info = None
+
+    def write(m, S):
+        with open("candidate.json", "w") as f:
+            json.dump({"m": int(m), "set": [int(a) for a in S]}, f)
+
+    write(205, [0])
+    best_score = score(205, 1)
+    best_info = (205, [0])
+
+    p1 = [p for p in range(5, 10000) if p % 4 == 1 and all(p % q for q in range(2, int(p ** 0.5) + 1))]
+    cands = []
+    def rec(start, prod, cnt):
+        for i in range(start, len(p1)):
+            q = prod * p1[i]
+            if q > 10000:
+                break
+            if cnt + 1 >= 2:
+                cands.append(q)
+            rec(i + 1, q, cnt + 1)
+    rec(0, 1, 0)
+    main_list = []
+    for mm in cands:
+        kt = target_k(mm)
+        if kt <= math.isqrt(mm):
+            main_list.append((mm, kt, (math.sqrt(mm) / kt)))
+    ext = []
+    for a in [3, 7]:
+        for mm in [p for p in p1 if p < 3000] + cands:
+            q = a * mm
+            if q <= 6000:
+                ext.append(q)
+    print("main candidates:", len(main_list), "ext:", len(ext), flush=True)
+    weights = [s ** 3 / math.log(mm) for (mm, kt, s) in main_list]
+
+    results = {}
+    ctx = mp.get_context("spawn")
+    pool = ctx.Pool(2)
+    pending = []
+    tasks_done = 0
+    first = True
+
+    def make_task():
+        nonlocal first
+        if first:
+            first = False
+            return (205, rng.randrange(1 << 30), True, 12, 2e8)
+        r = rng.random()
+        if r < 0.12:
+            mm = rng.choice(ext)
+        else:
+            mm = rng.choices([c[0] for c in main_list], weights=weights)[0]
+        kt = target_k(mm)
+        trivial = (mm <= 2500 and rng.random() < 0.35)
+        return (mm, rng.randrange(1 << 30), trivial, kt, 3e8)
+
+    try:
+        while True:
+            el = time.time() - T0
+            while len(pending) < 2 and el < TLIM - 25:
+                t = make_task()
+                pending.append((t, pool.apply_async(task, t)))
+            if not pending:
+                break
+            newp = []
+            for (t, ar) in pending:
+                if ar.ready():
+                    try:
+                        m, S, b, hs, dt = ar.get()
+                    except Exception as e:
+                        print("task error", t, e, flush=True)
+                        continue
+                    tasks_done += 1
+                    kt = target_k(m)
+                    prev = results.get(m, (0, kt))
+                    if len(S) > prev[0]:
+                        results[m] = (len(S), kt)
+                    if S and verify(m, S):
+                        sc = score(m, len(S))
+                        if sc > best_score:
+                            best_score = sc
+                            best_info = (m, S)
+                            write(m, S)
+                            print("NEW BEST m=%d |A|=%d score=%.12f (beats known: %s)" %
+                                  (m, len(S), sc, sc > BEST + EPS), flush=True)
+                    if len(S) >= kt - 1:
+                        print("m=%d |H|=%d got %d target %d (%.1fs)" % (m, hs, len(S), kt, dt), flush=True)
+                else:
+                    newp.append((t, ar))
+            pending = newp
+            if time.time() - T0 > TLIM:
+                break
+            time.sleep(0.05)
+    finally:
+        pool.terminate()
+
+    print("tasks done:", tasks_done)
+    ranked = sorted(results.items(), key=lambda kv: -score(kv[0], kv[1][0]))[:25]
+    for m, (b, kt) in ranked:
+        print("m=%d best=%d target=%d score=%.6f fac=%s" % (m, b, kt, score(m, b), factor(m)))
+    print("FINAL best m=%d |A|=%d score=%.12f known=%.12f improved=%s" %
+          (best_info[0], len(best_info[1]), best_score, BEST, best_score > BEST + EPS))
+    print("set:", best_info[1][:60])
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 4e34fe584c4a
+Program 1 finished. Exit status: ok. Run time: 256.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+main candidates: 387 ext: 313
+NEW BEST m=205 |A|=12 score=0.733411797040 (beats known: False)
+m=205 |H|=1 got 12 target 13 (2.4s)
+m=145 |H|=1 got 10 target 11 (0.3s)
+m=205 |H|=1 got 12 target 13 (0.4s)
+m=145 |H|=1 got 10 target 11 (0.3s)
+tasks done: 1182
+m=205 best=12 target=13 score=0.733412 fac=[5, 41]
+m=145 best=10 target=11 score=0.731335 fac=[5, 29]
+m=1885 best=32 target=34 score=0.729772 fac=[5, 13, 29]
+m=1105 best=25 target=27 score=0.729670 fac=[5, 13, 17]
+m=2665 best=37 target=40 score=0.728888 fac=[5, 13, 41]
+m=533 best=17 target=19 score=0.725627 fac=[13, 41]
+m=5945 best=50 target=58 score=0.725080 fac=[5, 29, 41]
+m=2465 best=33 target=39 score=0.723850 fac=[5, 17, 29]
+m=265 best=12 target=14 score=0.722673 fac=[5, 53]
+m=2405 best=32 target=38 score=0.722582 fac=[5, 13, 37]
+m=377 best=14 target=16 score=0.722433 fac=[13, 29]
+m=221 best=11 target=13 score=0.722103 fac=[13, 17]
+m=3445 best=37 target=45 score=0.721673 fac=[5, 13, 53]
+m=689 best=18 target=22 score=0.721137 fac=[13, 53]
+m=6409 best=48 target=60 score=0.720821 fac=[13, 17, 29]
+m=7345 best=50 target=64 score=0.719733 fac=[5, 13, 113]
+m=4505 best=40 target=51 score=0.719238 fac=[5, 17, 53]
+m=7585 best=50 target=65 score=0.718942 fac=[5, 37, 41]
+m=565 best=16 target=20 score=0.718768 fac=[5, 113]
+m=493 best=15 target=19 score=0.718373 fac=[17, 29]
+m=6305 best=45 target=60 score=0.717546 fac=[5, 13, 97]
+m=7685 best=49 target=66 score=0.717492 fac=[5, 29, 53]
+m=305 best=12 target=15 score=0.717200 fac=[5, 61]
+m=1517 best=24 target=31 score=0.716947 fac=[37, 41]
+m=1537 best=24 target=31 score=0.716560 fac=[29, 53]
+FINAL best m=205 |A|=12 score=0.733411797040 known=0.733411797040 improved=False
+set: [3, 47, 73, 75, 81, 99, 105, 107, 170, 176, 182, 184]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 4e34fe584c4a
+The first run tied the known value (m = 205, |A| = 12) and found nothing better. Its heuristic fell further below the target as m grew, so this second program changes approach.
+
+**1. Exact upper bounds.**
+- For every odd square-free composite m ≤ 12000, the program computes the Delsarte/Schrijver θ′ linear-programming bound on |A|.
+- It uses symmetry: multiplying by ±(a unit squared) preserves the graph. The orbits of that action are determined by whether each prime component is zero, a residue or a non-residue, possibly swapped on primes ≡ 3 (mod 4). So the LP has at most about 3^ω variables, where ω is the number of prime factors of m.
+- Any m whose bound is below the target size is discarded. This also covers moduli containing primes ≡ 3 (mod 4), which the first run barely sampled.
+
+**2. Exact branch-and-bound search** for the surviving m ≤ 1600, in increasing order of m.
+- It is a bitset max-clique search with a greedy-colouring bound, run on the graph of allowed differences.
+- By translation, 0 is always in A. For orbit representatives r taken one at a time, it searches for solutions containing r and then removes r's whole orbit.
+- Each m ends as: found, proved impossible at the target size, or work budget exceeded.
+
+**3. Heuristic search** on the remaining candidates. This is the tabu search from the first program, with optional restriction to unions of orbits.
+
+The known 205 construction from the first run is written to `candidate.json` immediately, after it passes an exact check. Every set found later is checked exactly before it is written.
+
+```python
+import sys, json, math, time, random, itertools
+from collections import deque
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+from scipy.optimize import linprog
+
+BEST = 0.5 + math.log(12) / (2 * math.log(205))
+EPS = 1e-9
+KNOWN205 = [3, 47, 73, 75, 81, 99, 105, 107, 170, 176, 182, 184]
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m)) if k >= 1 else 0.0
+
+def target_k(m):
+    t = 2 * (BEST + EPS - 0.5) * math.log(m)
+    k = max(1, int(math.exp(t)) - 1)
+    while score(m, k) <= BEST + EPS:
+        k += 1
+    return k
+
+def factor(n):
+    f = []; d = 2
+    while d * d <= n:
+        while n % d == 0:
+            f.append(d); n //= d
+        d += 1
+    if n > 1: f.append(n)
+    return f
+
+def buildD(m):
+    y = np.arange(1, m, dtype=np.int64)
+    sq = (y * y) % m
+    D = np.zeros(m, dtype=np.bool_)
+    D[sq] = True
+    D[(-sq) % m] = True
+    D[0] = False
+    return D
+
+def verify(m, S):
+    if not (2 <= m <= 20000) or len(S) == 0: return False
+    if any((a < 0 or a >= m) for a in S): return False
+    D = buildD(m)
+    S = sorted(set(S))
+    for i in range(len(S)):
+        for j in range(i + 1, len(S)):
+            if D[(S[i] - S[j]) % m]: return False
+    return True
+
+# ---------------- LP bound ----------------
+_sig_cache = {}
+def sigs(w):
+    if w not in _sig_cache:
+        _sig_cache[w] = np.array(list(itertools.product(range(3), repeat=w)), dtype=np.int64)
+    return _sig_cache[w]
+
+def gtab(p, cache):
+    if p in cache: return cache[p]
+    x = np.arange(p, dtype=np.int64)
+    issq = np.zeros(p, bool); issq[(x * x) % p] = True
+    tx = np.where(x == 0, 0, np.where(issq, 1, 2))
+    nr = next(i for i in range(2, p) if not issq[i])
+    g = np.zeros((3, 3), complex)
+    for a, j in enumerate([0, 1, nr]):
+        e = np.exp(2j * np.pi * ((j * x) % p) / p)
+        for b in range(3):
+            g[a, b] = e[tx == b].sum()
+    cache[p] = g
+    return g
+
+def lp_bound(m, ps, cache):
+    w = len(ps); S = sigs(w); n = S.shape[0]
+    K = np.ones((n, n), complex); sizes = np.ones(n)
+    F = S.copy()
+    for t, p in enumerate(ps):
+        g = gtab(p, cache)
+        K *= g[S[:, t][:, None], S[:, t][None, :]]
+        sizes *= np.where(S[:, t] == 0, 1, (p - 1) // 2)
+        if p % 4 == 3:
+            c = S[:, t]
+            F[:, t] = np.where(c == 1, 2, np.where(c == 2, 1, 0))
+    pw = 3 ** np.arange(w - 1, -1, -1)
+    fidx = F @ pw
+    sq = np.all(S <= 1, axis=1)
+    inD = sq | sq[fidx]
+    reps = [x for x in range(1, n) if (not inD[x]) and x <= fidx[x]]
+    if not reps: return 1.0
+    cols = []; wts = []
+    for x in reps:
+        fx = fidx[x]
+        if fx != x:
+            cols.append(K[:, x] + K[:, fx]); wts.append(sizes[x] + sizes[fx])
+        else:
+            cols.append(K[:, x]); wts.append(sizes[x])
+    A = np.real(np.array(cols).T)
+    b = np.real(K[:, 0])
+    res = linprog(-np.array(wts), A_ub=-A, b_ub=b, bounds=(0, None), method='highs')
+    if res.status != 0: return float(m)
+    return 1.0 - res.fun
+
+# ---------------- exact clique search ----------------
+@njit(cache=False)
+def ctz(x):
+    n = 0
+    if (x & 0xFFFFFFFF) == 0:
+        n += 32; x >>= 32
+    if (x & 0xFFFF) == 0:
+        n += 16; x >>= 16
+    if (x & 0xFF) == 0:
+        n += 8; x >>= 8
+    if (x & 0xF) == 0:
+        n += 4; x >>= 4
+    if (x & 0x3) == 0:
+        n += 2; x >>= 2
+    if (x & 0x1) == 0:
+        n += 1
+    return n
+
+@njit(cache=False)
+def color(Pv, adj, nw, ordr, colr, U, Qb):
+    for w in range(nw):
+        U[w] = Pv[w]
+    k = 0; c = 0; work = 0
+    while True:
+        ne = False
+        for w in range(nw):
+            if U[w] != 0:
+                ne = True; break
+        if not ne:
+            break
+        c += 1
+        for w in range(nw):
+            Qb[w] = U[w]
+        w = 0
+        while w < nw:
+            x = Qb[w]
+            if x == 0:
+                w += 1; continue
+            b = ctz(x)
+            v = w * 63 + b
+            Qb[w] = x & (x - 1)
+            U[w] &= ~(np.int64(1) << b)
+            for t in range(w, nw):
+                Qb[t] &= ~adj[v, t]
+            work += nw - w + 1
+            ordr[k] = v; colr[k] = c; k += 1
+    return k, work
+
+@njit(cache=False)
+def mcq(adj, nw, P0, need, budget, out):
+    n = adj.shape[0]
+    if need <= 0:
+        return 1, 0
+    maxd = need + 1
+    P = np.zeros((maxd, nw), np.int64)
+    order = np.zeros((maxd, n), np.int64)
+    col = np.zeros((maxd, n), np.int64)
+    pos = np.zeros(maxd, np.int64)
+    clique = np.zeros(maxd, np.int64)
+    U = np.zeros(nw, np.int64)
+    Qb = np.zeros(nw, np.int64)
+    work = 0
+    for w in range(nw):
+        P[0, w] = P0[w]
+    c, wk = color(P[0], adj, nw, order[0], col[0], U, Qb)
+    work += wk
+    pos[0] = c - 1
+    d = 0
+    while True:
+        if work > budget:
+            return -1, work
+        if pos[d] < 0:
+            if d == 0:
+                return 0, work
+            d -= 1
+            continue
+        i = pos[d]
+        if d + col[d, i] < need:
+            pos[d] = -1
+            continue
+        v = order[d, i]
+        pos[d] = i - 1
+        clique[d] = v
+        nonempty = False
+        for w in range(nw):
+            x = P[d, w] & adj[v, w]
+            P[d + 1, w] = x
+            if x != 0:
+                nonempty = True
+        P[d, v // 63] &= ~(np.int64(1) << (v % 63))
+        work += nw
+        if d + 1 == need:
+            for t in range(need):
+                out[t] = clique[t]
+            return 1, work
+        if not nonempty:
+            continue
+        c, wk = color(P[d + 1], adj, nw, order[d + 1], col[d + 1], U, Qb)
+        work += wk
+        pos[d + 1] = c - 1
+        d += 1
+
+@njit(cache=False)
+def build_bits(V, D, m, nw):
+    n = V.shape[0]
+    adj = np.zeros((n, nw), np.int64)
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = (V[i] - V[j]) % m
+            if not D[d]:
+                adj[i, j // 63] |= np.int64(1) << (j % 63)
+                adj[j, i // 63] |= np.int64(1) << (i % 63)
+    return adj
+
+def exact_task(m, need, budget):
+    t0 = time.time()
+    D = buildD(m)
+    V = np.nonzero(~D)[0]
+    V = V[V != 0].astype(np.int64)
+    n = len(V); nw = (n + 62) // 63
+    pos = -np.ones(m, np.int64); pos[V] = np.arange(n)
+    Qs = set()
+    for s in range(1, m):
+        if math.gcd(s, m) == 1:
+            q = s * s % m; Qs.add(q); Qs.add((-q) % m)
+    Ql = np.array(sorted(Qs), np.int64)
+    assigned = np.zeros(m, bool); orbits = []
+    for x in V:
+        if assigned[x]: continue
+        orb = np.unique((x * Ql) % m)
+        assigned[orb] = True
+        orbits.append(orb)
+    orbits.sort(key=lambda o: -len(o))
+    adj = build_bits(V, D, m, nw)
+    avail = np.zeros(nw, np.int64)
+    for i in range(n):
+        avail[i // 63] |= np.int64(1 << (i % 63))
+    out = np.zeros(need + 2, np.int64)
+    total = 0
+    for orb in orbits:
+        r = int(orb[0]); ri = pos[r]
+        P0 = avail & adj[ri]
+        st, wk = mcq(adj, nw, P0, need - 2, int(budget - total), out)
+        total += wk
+        if st == 1:
+            S = [0, r] + [int(V[out[t]]) for t in range(max(0, need - 2))]
+            return ("exact", m, 1, sorted(set(S)), total, time.time() - t0)
+        if st == -1:
+            return ("exact", m, -1, [], total, time.time() - t0)
+        for z in orb:
+            i = pos[z]
+            avail[i // 63] &= ~np.int64(1 << (i % 63))
+    return ("exact", m, 0, [], total, time.time() - t0)
+
+# ---------------- heuristic (tabu) ----------------
+@njit(cache=False)
+def in_G(u, Dl, D, m):
+    for s in Dl:
+        if not D[(u * s) % m]:
+            return False
+    return True
+
+@njit(cache=False)
+def build_adj(reps, H, D, m):
+    n = reps.shape[0]
+    A = np.zeros((n, n), dtype=np.bool_)
+    for i in range(n):
+        x = reps[i]
+        for j in range(i + 1, n):
+            y = reps[j]
+            for h in H:
+                if D[(x * h - y) % m]:
+                    A[i, j] = True; A[j, i] = True
+                    break
+    return A
+
+@njit(cache=False)
+def ils(n, w, ptr, idx, iters, seed, target):
+    np.random.seed(seed)
+    inS = np.zeros(n, dtype=np.bool_)
+    nw = np.zeros(n, dtype=np.int64)
+    tabu = np.zeros(n, dtype=np.int64)
+    cur = 0; best = 0
+    bestS = np.zeros(n, dtype=np.bool_)
+    last = 0
+    restartL = 3000 + 20 * n
+    for it in range(iters):
+        bv = -1; bg = -(1 << 60); cnt = 0
+        for v in range(n):
+            if inS[v]:
+                continue
+            g = w[v] - nw[v]
+            if tabu[v] > it and cur + g <= best:
+                continue
+            if g > bg:
+                bg = g; bv = v; cnt = 1
+            elif g == bg:
+                cnt += 1
+                if np.random.randint(cnt) == 0:
+                    bv = v
+        if bv < 0:
+            continue
+        for k in range(ptr[bv], ptr[bv + 1]):
+            u = idx[k]
+            if inS[u]:
+                inS[u] = False; cur -= w[u]
+                tabu[u] = it + 5 + np.random.randint(12)
+                for k2 in range(ptr[u], ptr[u + 1]):
+                    nw[idx[k2]] -= w[u]
+        inS[bv] = True; cur += w[bv]
+        for k in range(ptr[bv], ptr[bv + 1]):
+            nw[idx[k]] += w[bv]
+        if cur > best:
+            best = cur; bestS[:] = inS; last = it
+            if best >= target:
+                break
+        elif it - last > restartL:
+            inS[:] = bestS; nw[:] = 0; cur = 0
+            for v in range(n):
+                if inS[v]:
+                    cur += w[v]
+                    for k in range(ptr[v], ptr[v + 1]):
+                        nw[idx[k]] += w[v]
+            for r in range(1 + np.random.randint(4)):
+                v = np.random.randint(n)
+                if inS[v]:
+                    continue
+                for k in range(ptr[v], ptr[v + 1]):
+                    u = idx[k]
+                    if inS[u]:
+                        inS[u] = False; cur -= w[u]
+                        tabu[u] = it + 5 + np.random.randint(12)
+                        for k2 in range(ptr[u], ptr[u + 1]):
+                            nw[idx[k2]] -= w[u]
+                inS[v] = True; cur += w[v]
+                for k in range(ptr[v], ptr[v + 1]):
+                    nw[idx[k]] += w[v]
+            last = it
+    return bestS, best
+
+def heur_task(m, seed, trivial, target, budget_ops):
+    t0 = time.time()
+    rng = random.Random(seed)
+    D = buildD(m)
+    Dl = np.nonzero(D)[0].astype(np.int64)
+    H = [1]
+    if not trivial:
+        maxord = rng.choice([2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 40, 60])
+        for _ in range(300):
+            u = rng.randrange(2, m)
+            if math.gcd(u, m) != 1 or not in_G(u, Dl, D, m):
+                continue
+            p = u; o = 1
+            while p != 1 and o <= maxord:
+                p = (p * u) % m; o += 1
+            if p == 1 and 2 <= o <= maxord:
+                Hl = [1]; q = u
+                while q != 1:
+                    Hl.append(q); q = (q * u) % m
+                H = Hl
+                break
+    Ha = np.array(H, dtype=np.int64)
+    assigned = np.zeros(m, dtype=bool)
+    reps = []; members = []
+    for x in range(m):
+        if assigned[x]: continue
+        orb = sorted(set((x * h) % m for h in H))
+        for z in orb: assigned[z] = True
+        ok = True
+        for h in H:
+            if h == 1: continue
+            val = (x * (h - 1)) % m
+            if val != 0 and D[val]:
+                ok = False; break
+        if ok:
+            reps.append(x); members.append(orb)
+    n = len(reps)
+    if n == 0:
+        return ("heur", m, [], 0, len(H), time.time() - t0)
+    repa = np.array(reps, dtype=np.int64)
+    w = np.array([len(o) for o in members], dtype=np.int64)
+    A = build_adj(repa, Ha, D, m)
+    deg = A.sum(axis=1)
+    ptr = np.zeros(n + 1, dtype=np.int64); ptr[1:] = np.cumsum(deg)
+    idx = np.nonzero(A)[1].astype(np.int64)
+    del A
+    avgdeg = float(deg.mean())
+    iters = int(budget_ops / (n + 4 * avgdeg + 10))
+    iters = max(1000, min(iters, 3000000))
+    bestS, best = ils(n, w, ptr, idx, iters, seed % (2 ** 31), target)
+    S = []
+    for i in range(n):
+        if bestS[i]: S.extend(members[i])
+    return ("heur", m, sorted(set(S)), int(best), len(H), time.time() - t0)
+
+# ---------------- main ----------------
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    rng = random.Random(seed)
+    T0 = time.time()
+    TLIM = 283.0
+    EXACT_STOP = 215.0
+    EXACT_MAX = 1600
+    LPMAX = 12000
+    BUDGET = 4e9
+
+    st = {"score": -1.0, "info": None}
+    def write(m, S):
+        with open("candidate.json", "w") as f:
+            json.dump({"m": int(m), "set": [int(a) for a in S]}, f)
+    def consider(m, S, tag):
+        if S and verify(m, S):
+            sc = score(m, len(set(S)))
+            if sc > st["score"]:
+                st["score"] = sc; st["info"] = (m, sorted(set(S)))
+                write(m, sorted(set(S)))
+                print("NEW BEST [%s] m=%d |A|=%d score=%.12f beats=%s" %
+                      (tag, m, len(set(S)), sc, sc > BEST + EPS), flush=True)
+        elif S:
+            print("verify FAILED", tag, m, len(S), flush=True)
+
+    if verify(205, KNOWN205):
+        consider(205, KNOWN205, "init")
+    else:
+        write(205, [0]); st["score"] = score(205, 1); st["info"] = (205, [0])
+
+    ctx = mp.get_context("spawn")
+    pool = ctx.Pool(2)
+    pending = []
+    exact_q = deque()
+    lp_cands = []   # (m, ub, kt)
+    flags = {"lp_done": False}
+    proved = []; touts = []; heur_res = {}
+    ework = [0, 0.0]
+    heur_list = []; heur_w = []
+
+    def next_task():
+        el = time.time() - T0
+        if exact_q and el < EXACT_STOP:
+            m, kt = exact_q.popleft()
+            return ("exact", m, pool.apply_async(exact_task, (m, kt, BUDGET)))
+        if flags["lp_done"] and heur_list:
+            m = rng.choices(heur_list, weights=heur_w)[0]
+            kt = target_k(m)
+            trivial = (m <= 2500 and rng.random() < 0.35)
+            return ("heur", m, pool.apply_async(heur_task, (m, rng.randrange(1 << 30), trivial, kt, 3e8)))
+        return None
+
+    def pump():
+        newp = []
+        for (kind, m, ar) in pending:
+            if ar.ready():
+                try:
+                    r = ar.get()
+                except Exception as e:
+                    print("task error", kind, m, e, flush=True); continue
+                if r[0] == "exact":
+                    _, mm, status, S, wk, dt = r
+                    ework[0] += wk; ework[1] += dt
+                    if status == 1:
+                        print("EXACT FOUND m=%d size=%d (%.1fs)" % (mm, len(S), dt), flush=True)
+                        consider(mm, S, "exact")
+                    elif status == 0:
+                        proved.append(mm)
+                    else:
+                        touts.append(mm)
+                else:
+                    _, mm, S, b, hs, dt = r
+                    kt = target_k(mm)
+                    if len(S) > heur_res.get(mm, 0): heur_res[mm] = len(S)
+                    if len(S) >= kt: consider(mm, S, "heur")
+            else:
+                newp.append((kind, m, ar))
+        pending[:] = newp
+        while len(pending) < 2 and time.time() - T0 < TLIM - 15:
+            t = next_task()
+            if t is None: break
+            pending.append(t)
+
+    # LP phase interleaved
+    gcache = {}
+    nlp = 0
+    for m in range(15, LPMAX + 1, 2):
+        if time.time() - T0 > 70: break
+        f = factor(m)
+        if len(f) < 2 or len(set(f)) != len(f): continue
+        kt = target_k(m)
+        try:
+            ub = lp_bound(m, f, gcache)
+        except Exception as e:
+            ub = float(m)
+        nlp += 1
+        if math.floor(ub + 1e-4) >= kt:
+            lp_cands.append((m, ub, kt))
+            if m <= EXACT_MAX:
+                exact_q.append((m, kt))
+        if nlp % 15 == 0: pump()
+    flags["lp_done"] = True
+    lastm = m
+    print("LP done up to m=%d, %d LPs, %d candidates, exact queue %d, t=%.1f" %
+          (lastm, nlp, len(lp_cands), len(exact_q), time.time() - T0), flush=True)
+    ext = [(m, ub, kt) for (m, ub, kt) in lp_cands if any(p % 4 == 3 for p in factor(m))]
+    print("ext candidates (%d):" % len(ext), " ".join("%d:%.1f/%d" % (m, ub, kt) for (m, ub, kt) in ext[:40]), flush=True)
+
+    def rebuild_heur():
+        heur_list.clear(); heur_w.clear()
+        ps = set(proved)
+        for (m, ub, kt) in lp_cands:
+            if m < 150 or m > 8000 or m in ps: continue
+            heur_list.append(m)
+            heur_w.append((min(ub, math.sqrt(m) + 1) / kt) ** 3 / math.log(m))
+    rebuild_heur()
+
+    try:
+        last_rb = time.time()
+        while time.time() - T0 < TLIM:
+            pump()
+            if time.time() - last_rb > 10:
+                rebuild_heur(); last_rb = time.time()
+            if not pending and not exact_q and not heur_list:
+                break
+            time.sleep(0.03)
+    finally:
+        pool.terminate()
+
+    print("exact work rate: %.2e/s" % (ework[0] / max(ework[1], 1e-9)))
+    print("exact proved none (%d):" % len(proved), sorted(proved))
+    print("exact timeout (%d):" % len(touts), sorted(touts))
+    print("exact not reached:", len(exact_q))
+    ranked = sorted(heur_res.items(), key=lambda kv: -score(kv[0], kv[1]))[:15]
+    for m, b in ranked:
+        print("H m=%d best=%d target=%d sc=%.6f fac=%s" % (m, b, target_k(m), score(m, b), factor(m)))
+    m, S = st["info"]
+    print("FINAL m=%d |A|=%d score=%.12f known=%.12f improved=%s" %
+          (m, len(S), st["score"], BEST, st["score"] > BEST + EPS))
+    print("set:", S[:80])
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 4e34fe584c4a
+Program 2 finished. Exit status: ok. Run time: 283.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+NEW BEST [init] m=205 |A|=12 score=0.733411797040 beats=False
+LP done up to m=11999, 3423 LPs, 580 candidates, exact queue 37, t=5.6
+ext candidates (109): 231:13.3/13 437:19.0/18 483:18.1/18 713:23.0/22 1155:29.8/27 1311:29.0/29 1333:31.0/29 1457:31.0/30 1767:33.2/33 1995:37.6/35 2021:43.0/35 2139:36.2/36 2185:42.5/37 2233:37.7/37 2415:40.4/38 2537:43.0/39 2773:47.0/41 2849:42.6/41 2881:43.0/42 2945:42.5/42 3003:48.1/43 3053:43.0/43 3135:46.7/43 3149:47.0/43 3157:44.8/44 3255:45.2/44 3337:47.0/45 3565:51.4/46 3713:47.0/47 3795:50.9/47 3927:55.0/48 3953:59.0/48 4081:51.0/49 4189:59.0/50 4389:83.7/51 4661:59.0/52 4697:54.7/52 4757:67.0/53 4897:59.0/53 5005:56.4/54
+exact work rate: 6.20e+08/s
+exact proved none (39): [65, 85, 145, 185, 205, 221, 231, 265, 305, 365, 377, 437, 445, 481, 483, 485, 493, 505, 533, 545, 565, 629, 685, 689, 697, 713, 745, 785, 793, 865, 905, 965, 985, 1145, 1165, 1205, 1311, 1333, 1457]
+exact timeout (23): [901, 949, 1037, 1073, 1105, 1155, 1157, 1189, 1241, 1261, 1285, 1313, 1345, 1385, 1405, 1417, 1465, 1469, 1513, 1517, 1537, 1565, 1585]
+exact not reached: 0
+H m=1105 best=25 target=27 sc=0.729670 fac=[5, 13, 17]
+H m=1885 best=31 target=34 sc=0.727667 fac=[5, 13, 29]
+H m=2665 best=36 target=40 sc=0.727151 fac=[5, 13, 41]
+H m=5945 best=50 target=58 sc=0.725080 fac=[5, 29, 41]
+H m=1189 best=24 target=28 sc=0.724411 fac=[29, 41]
+H m=2465 best=33 target=39 sc=0.723850 fac=[5, 17, 29]
+H m=2405 best=32 target=38 sc=0.722582 fac=[5, 13, 37]
+H m=3445 best=37 target=45 sc=0.721673 fac=[5, 13, 53]
+H m=4505 best=40 target=51 sc=0.719238 fac=[5, 17, 53]
+H m=1155 best=22 target=27 sc=0.719165 fac=[3, 5, 7, 11]
+H m=7585 best=50 target=65 sc=0.718942 fac=[5, 37, 41]
+H m=3145 best=34 target=43 sc=0.718932 fac=[5, 17, 37]
+H m=7345 best=49 target=64 sc=0.718598 fac=[5, 13, 113]
+H m=6409 best=46 target=60 sc=0.718394 fac=[13, 17, 29]
+H m=5365 best=42 target=56 sc=0.717619 fac=[5, 29, 37]
+FINAL m=205 |A|=12 score=0.733411797040 known=0.733411797040 improved=False
+set: [3, 47, 73, 75, 81, 99, 105, 107, 170, 176, 182, 184]
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 4e34fe584c4a

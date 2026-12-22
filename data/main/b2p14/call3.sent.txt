@@ -1,0 +1,569 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 6399d07c5884. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 6399d07c5884
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is 1/2 + log(12)/(2*log(205)) = 0.7334117970402727. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 6399d07c5884
+This program searches every square-free m up to 2600 for a set that beats 1/2 + log(12)/(2·log(205)). The expected result is no improvement. Lewko's m = 205 set with |A| = 12 is the published best for a single modulus, and as far as I recall earlier searches did not beat it.
+
+**What counts as a forbidden difference.** For square-free m, a nonzero d is a square mod m exactly when, for every prime p dividing m, d mod p is a quadratic residue or 0. A difference is forbidden if d or −d is a square.
+
+**How the search works.**
+1. **Fallback file first.** It writes a trivial valid set at once. It then finds a size-12 set for m = 205 and writes that over it.
+2. **Target size.** For each m it computes the smallest |A| that would beat the best-known value by at least 1e-9.
+3. **Search method.** It runs a fixed-size tabu search that tries to bring the number of conflicting pairs down to zero.
+4. **Phase 1.** A short run goes over every m. The runs that end with the fewest conflicts are ranked as most promising.
+5. **Phase 2.** The remaining time goes to the most promising m, with more iterations each round.
+6. **Checking.** Every candidate is checked exactly before it is written to `candidate.json`. When a target is reached, the program tries one size larger.
+7. **Output.** It prints the closest misses so the result can be judged.
+
+```python
+import sys, time, json, math
+import numpy as np
+import numba as nb
+
+T0 = time.time()
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = np.random.default_rng(SEED)
+BEST = 0.7334117970402727
+TLIM = 285.0
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def need(m):
+    k = max(1, int(m ** (2 * (BEST - 0.5))) - 2)
+    while score(m, k) < BEST + 1e-9 + 1e-13:
+        k += 1
+    return k
+
+def squarefree(m):
+    d = 2
+    while d * d <= m:
+        if m % (d * d) == 0:
+            return False
+        d += 1
+    return True
+
+def badarr(m):
+    sq = np.zeros(m, np.bool_)
+    for y in range(1, m):
+        sq[(y * y) % m] = True
+    bad = np.zeros(m, np.int64)
+    for d in range(1, m):
+        if sq[d] or sq[(m - d) % m]:
+            bad[d] = 1
+    bad[0] = 0
+    return bad, sq
+
+def verify(m, A):
+    sq = set((y * y) % m for y in range(1, m))
+    A = sorted(set(a % m for a in A))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and ((A[i] - A[j]) % m) in sq:
+                return False
+    return True
+
+best_score = -1.0
+def write(m, A):
+    global best_score
+    A = sorted(set(int(a) % m for a in A))
+    if not verify(m, A):
+        print("VERIFY FAIL", m, A, flush=True)
+        return
+    s = score(m, len(A))
+    if s > best_score:
+        best_score = s
+        with open("candidate.json", "w") as f:
+            json.dump({"m": int(m), "set": A}, f)
+        print(f"WROTE m={m} |A|={len(A)} score={s:.13f} diff={s-BEST:.3e} A={A}", flush=True)
+
+@nb.njit(cache=False)
+def tabu(bad, m, k, iters, seed):
+    np.random.seed(seed)
+    inA = np.zeros(m, np.bool_)
+    A = np.empty(k, np.int64)
+    perm = np.random.permutation(m)
+    conf = np.zeros(m, np.int64)
+    cnt = 0
+    for idx in range(m):
+        if cnt >= k:
+            break
+        v = perm[idx]
+        if conf[v] == 0:
+            A[cnt] = v; inA[v] = True; cnt += 1
+            for w in range(m):
+                conf[w] += bad[(w - v + m) % m]
+    idx = 0
+    while cnt < k:
+        v = perm[idx]; idx += 1
+        if not inA[v]:
+            A[cnt] = v; inA[v] = True; cnt += 1
+            for w in range(m):
+                conf[w] += bad[(w - v + m) % m]
+    f = 0
+    for j in range(k):
+        f += conf[A[j]]
+    f //= 2
+    best_f = f
+    bestA = A.copy()
+    tl = np.zeros(m, np.int64)
+    for it in range(iters):
+        if f == 0:
+            break
+        i = -1; v = -1
+        if np.random.random() < 0.02:
+            i = np.random.randint(k)
+            while True:
+                v = np.random.randint(m)
+                if not inA[v]:
+                    break
+        else:
+            maxc = -1; nt = 0
+            for j in range(k):
+                c = conf[A[j]]
+                if c > maxc:
+                    maxc = c; i = j; nt = 1
+                elif c == maxc:
+                    nt += 1
+                    if np.random.randint(nt) == 0:
+                        i = j
+            u = A[i]
+            bestd = 1 << 40; nt = 0
+            for w in range(m):
+                if inA[w] or tl[w] > it:
+                    continue
+                d = conf[w] - bad[(w - u + m) % m]
+                if d < bestd:
+                    bestd = d; v = w; nt = 1
+                elif d == bestd:
+                    nt += 1
+                    if np.random.randint(nt) == 0:
+                        v = w
+            if v < 0:
+                continue
+        u = A[i]
+        f += conf[v] - bad[(v - u + m) % m] - conf[u]
+        for w in range(m):
+            conf[w] += bad[(w - v + m) % m] - bad[(w - u + m) % m]
+        inA[u] = False; inA[v] = True; A[i] = v
+        tl[u] = it + 7 + np.random.randint(10)
+        if f < best_f:
+            best_f = f
+            bestA = A.copy()
+    return bestA, best_f
+
+# initial trivial file
+with open("candidate.json", "w") as fh:
+    json.dump({"m": 2, "set": [0]}, fh)
+
+# baseline 205
+b205, _ = badarr(205)
+for s in range(50):
+    A, f = tabu(b205, 205, 12, 200000, int(rng.integers(1 << 30)))
+    if f == 0:
+        write(205, A)
+        break
+print("compiled/baseline at", round(time.time() - T0, 1), flush=True)
+
+MMAX = 2600
+ms = [m for m in range(6, MMAX + 1) if squarefree(m)]
+cache = {}
+results = {}  # m -> best_f at need
+def attempt(m, k, iters):
+    if m not in cache:
+        cache[m] = badarr(m)[0]
+    bad = cache[m]
+    if k >= m:
+        return None, 10**9
+    A, f = tabu(bad, m, k, iters, int(rng.integers(1 << 30)))
+    return A, f
+
+def handle_success(m, A):
+    write(m, A)
+    k = len(set(A))
+    # try larger
+    while time.time() - T0 < TLIM:
+        A2, f2 = attempt(m, k + 1, 200000)
+        if f2 == 0:
+            write(m, A2); k += 1
+        else:
+            break
+
+# Phase 1
+for m in ms:
+    if time.time() - T0 > 130:
+        break
+    k = need(m)
+    A, f = attempt(m, k, 20000)
+    results[m] = f
+    if f == 0:
+        print("SUCCESS phase1", m, k, flush=True)
+        handle_success(m, A)
+print("phase1 done at", round(time.time() - T0, 1), "covered up to", max(results), flush=True)
+
+# Phase 2: focus on promising
+order = sorted(results, key=lambda m: (results[m] / max(1, need(m)), m))
+top = order[:60]
+iters = 100000
+rnd = 0
+while time.time() - T0 < TLIM:
+    rnd += 1
+    for m in top:
+        if time.time() - T0 > TLIM:
+            break
+        k = need(m)
+        it = int(iters * min(4.0, 1000.0 / m + 0.5))
+        A, f = attempt(m, k, it)
+        results[m] = min(results[m], f)
+        if f == 0:
+            print("SUCCESS phase2", m, k, flush=True)
+            handle_success(m, A)
+    top = sorted(top, key=lambda m: (results[m], m))[:max(10, len(top) // 2)]
+    iters *= 2
+
+print("Closest misses (m, need, min conflicts):")
+for m in sorted(results, key=lambda m: (results[m], m))[:30]:
+    print(m, need(m), results[m])
+print("best score", best_score, "known", BEST, "time", round(time.time() - T0, 1))
+```
+
+===== USER 6399d07c5884
+Program 1 finished. Exit status: ok. Run time: 288.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+WROTE m=205 |A|=12 score=0.7334117970403 diff=0.000e+00 A=[21, 32, 38, 51, 65, 94, 108, 127, 150, 161, 164, 183]
+compiled/baseline at 1.4
+phase1 done at 130.0 covered up to 1749
+Closest misses (m, need, min conflicts):
+10 3 1
+13 4 1
+17 4 1
+29 5 1
+65 8 1
+85 8 1
+145 11 1
+205 13 1
+15 4 2
+26 5 2
+37 6 2
+41 6 2
+53 7 2
+61 7 2
+221 13 2
+265 14 2
+377 16 2
+6 3 3
+7 3 3
+21 5 3
+34 6 3
+39 6 3
+42 6 3
+58 7 3
+82 8 3
+105 9 3
+130 10 3
+185 12 3
+533 19 3
+1105 27 3
+best score 0.7334117970402727 known 0.7334117970402727 time 288.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 6399d07c5884
+This version changes the search method, so it is more likely to reach larger moduli than the first program. Program 1 made no improvement. Its closest misses were all one conflict short.
+
+**What changed from program 1.** The good-difference graph on Z_m is invariant under multiplication by unit squares and by −1. This program uses that symmetry:
+1. For each sampled m it picks a subgroup H of ⟨squares, −1⟩.
+2. It restricts A to unions of H-orbits.
+3. It runs an exact weighted max-clique branch-and-bound on the orbit graph, where each orbit's weight is its size.
+
+The orbit graph is much smaller than Z_m, so moduli up to 6000 are within reach.
+
+**Correctness of the orbit test.** Each multiplier in H preserves the property of being a square or minus a square. So comparing one representative of each orbit against all of the other orbit is an exact test.
+
+**Running.**
+- The search starts its target one below the improvement threshold. It therefore also reports near misses.
+- Every candidate is checked exactly against the y² definition before it is written to `candidate.json`.
+- Two worker processes run in parallel.
+- The file starts with the known m = 205 set of size 12, so a valid candidate always exists.
+
+```python
+import sys, time, json, math, random
+from math import gcd
+from multiprocessing import Pool
+
+T0 = time.time()
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+BEST = 0.7334117970402727
+TLIM = 278.0
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def need(m):
+    k = max(1, int(m ** (2 * (BEST - 0.5))) - 2)
+    while score(m, k) < BEST + 1e-9 + 1e-13:
+        k += 1
+    return k
+
+def squarefree(m):
+    d = 2
+    while d * d <= m:
+        if m % (d * d) == 0:
+            return False
+        d += 1
+    return True
+
+def isprime(m):
+    if m < 2: return False
+    d = 2
+    while d * d <= m:
+        if m % d == 0: return False
+        d += 1
+    return True
+
+def good_list(m):
+    sq = [False] * m
+    for y in range(1, m):
+        sq[(y * y) % m] = True
+    return [(d != 0 and not sq[d] and not sq[(-d) % m]) for d in range(m)]
+
+def verify(m, A):
+    sq = set((y * y) % m for y in range(1, m))
+    A = sorted(set(a % m for a in A))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and ((A[i] - A[j]) % m) in sq:
+                return False
+    return True
+
+class Stop(Exception):
+    pass
+
+def gen_H(g, m):
+    H = set()
+    x = 1
+    while True:
+        H.add(x); H.add((m - x) % m)
+        x = (x * g) % m
+        if x == 1:
+            break
+    return sorted(H)
+
+def worker(args):
+    m, seed, tl = args
+    t0 = time.time()
+    rnd = random.Random(seed)
+    good = good_list(m)
+    U = [u for u in range(1, m) if gcd(u, m) == 1]
+    phi = len(U)
+    S = list(set((u * u) % m for u in U))
+    options = []
+    if phi <= 500:
+        options.append(1)
+    for _ in range(40):
+        g = rnd.choice(S)
+        H = gen_H(g, m)
+        n = phi / len(H)
+        if 12 <= n <= 500:
+            options.append(g)
+    if not options:
+        return None
+    g = rnd.choice(options)
+    H = gen_H(g, m)
+    hs = len(H)
+    assigned = [False] * m
+    reps = []; orbs = []
+    for x in range(m):
+        if assigned[x]:
+            continue
+        orb = set((h * x) % m for h in H)
+        for y in orb:
+            assigned[y] = True
+        ok = True
+        for h in H:
+            hx = (h * x) % m
+            if hx != x and not good[(x - hx) % m]:
+                ok = False; break
+        if ok:
+            reps.append(x); orbs.append(sorted(orb))
+    n = len(reps)
+    if n == 0:
+        return None
+    nb = [[] for _ in range(n)]
+    for i in range(n):
+        xi = reps[i]
+        for j in range(i + 1, n):
+            xj = reps[j]
+            ok = True
+            for h in H:
+                if not good[(xi - h * xj) % m]:
+                    ok = False; break
+            if ok:
+                nb[i].append(j); nb[j].append(i)
+        if time.time() - t0 > tl:
+            return (m, hs, n, 0, None, False)
+    order = sorted(range(n), key=lambda v: -len(nb[v]))
+    pos = [0] * n
+    for k, v in enumerate(order):
+        pos[v] = k
+    w = [len(orbs[v]) for v in order]
+    adj = [0] * n
+    for v in range(n):
+        b = 0
+        for u in nb[v]:
+            b |= 1 << pos[u]
+        adj[pos[v]] = b
+    nd = need(m)
+    best = [nd - 2, None]
+    cnt = [0]
+    R = []
+    def expand(Rw, P):
+        cnt[0] += 1
+        if (cnt[0] & 511) == 0 and time.time() - t0 > tl:
+            raise Stop
+        if Rw > best[0]:
+            best[0] = Rw; best[1] = list(R)
+        if P == 0:
+            return
+        verts = []; bounds = []
+        Q = P; cum = 0
+        while Q:
+            avail = Q; mx = 0
+            cls = []
+            while avail:
+                b = avail & -avail
+                v = b.bit_length() - 1
+                avail &= ~adj[v]
+                avail &= ~b
+                Q &= ~b
+                cls.append(v)
+                if w[v] > mx: mx = w[v]
+            cum += mx
+            for v in cls:
+                verts.append(v); bounds.append(cum)
+        for idx in range(len(verts) - 1, -1, -1):
+            if Rw + bounds[idx] <= best[0]:
+                return
+            v = verts[idx]
+            R.append(v)
+            expand(Rw + w[v], P & adj[v])
+            R.pop()
+            P &= ~(1 << v)
+    complete = True
+    try:
+        expand(0, (1 << n) - 1)
+    except Stop:
+        complete = False
+    if best[1] is None:
+        return (m, hs, n, 0, None, complete)
+    A = []
+    for v in best[1]:
+        A.extend(orbs[order[v]])
+    return (m, hs, n, best[0], sorted(A), complete)
+
+best_score = -1.0
+def write(m, A):
+    global best_score
+    A = sorted(set(int(a) % m for a in A))
+    if not verify(m, A):
+        print("VERIFY FAIL", m, len(A), flush=True)
+        return False
+    s = score(m, len(A))
+    if s > best_score:
+        best_score = s
+        with open("candidate.json", "w") as f:
+            json.dump({"m": int(m), "set": A}, f)
+        print(f"WROTE m={m} |A|={len(A)} score={s:.13f} diff={s-BEST:.3e}", flush=True)
+        if len(A) <= 80:
+            print("A=", A, flush=True)
+    return True
+
+if __name__ == "__main__":
+    sys.setrecursionlimit(20000)
+    with open("candidate.json", "w") as fh:
+        json.dump({"m": 2, "set": [0]}, fh)
+    write(205, [21, 32, 38, 51, 65, 94, 108, 127, 150, 161, 164, 183])
+    rng = random.Random(SEED)
+    ms_comp = [m for m in range(20, 6001) if squarefree(m) and not isprime(m)]
+    ms_prime = [m for m in range(20, 6001) if isprime(m)]
+    def pick():
+        if rng.random() < 0.1:
+            L = ms_prime
+        else:
+            L = ms_comp
+        u = rng.random()
+        return L[int(len(L) * u * u)]
+    near = []
+    ntask = 0; nproved = 0
+    pool = Pool(2)
+    pending = []
+    try:
+        while time.time() - T0 < TLIM:
+            while len(pending) < 4:
+                m = pick()
+                pending.append(pool.apply_async(worker, ((m, rng.randrange(1 << 30), 5.0),)))
+            still = []
+            for p in pending:
+                if p.ready():
+                    try:
+                        res = p.get()
+                    except Exception as e:
+                        res = None
+                    ntask += 1
+                    if res is None:
+                        continue
+                    m, hs, n, wbest, A, complete = res
+                    if complete: nproved += 1
+                    if A is not None:
+                        near.append((score(m, len(set(A))), m, hs, n, len(set(A)), need(m)))
+                        if len(set(A)) >= need(m):
+                            print("SUCCESS", m, hs, n, len(A), flush=True)
+                            write(m, A)
+                else:
+                    still.append(p)
+            pending = still
+            time.sleep(0.02)
+    finally:
+        pool.terminate()
+    near.sort(reverse=True)
+    print("tasks", ntask, "complete searches", nproved)
+    print("Top near misses (score, m, |H|, #orbits, |A|, need):")
+    seen = set()
+    c = 0
+    for t in near:
+        if (t[1], t[4]) in seen: continue
+        seen.add((t[1], t[4]))
+        print(f"{t[0]:.6f} {t[1:]}")
+        c += 1
+        if c >= 25: break
+    print("best score", best_score, "known", BEST, "time", round(time.time() - T0, 1))
+```
+
+===== USER 6399d07c5884
+Program 2 finished. Exit status: ok. Run time: 278.1 s. candidate.json written: yes. Last 4,000 characters of output:
+
+WROTE m=205 |A|=12 score=0.7334117970403 diff=0.000e+00
+A= [21, 32, 38, 51, 65, 94, 108, 127, 150, 161, 164, 183]
+tasks 26822 complete searches 24186
+Top near misses (score, m, |H|, #orbits, |A|, need):
+0.733077 (65, 2, 23, 7, 8)
+0.731335 (145, 2, 51, 10, 11)
+0.716697 (41, 2, 11, 5, 6)
+0.705847 (29, 2, 8, 4, 5)
+best score 0.7334117970402727 known 0.7334117970402727 time 278.0
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 6399d07c5884

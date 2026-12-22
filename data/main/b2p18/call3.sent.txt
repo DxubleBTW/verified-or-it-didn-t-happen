@@ -1,0 +1,844 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 2b1e653b65b7. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 2b1e653b65b7
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 2b1e653b65b7
+This program runs a local search over symmetric point sets, using both CPUs.
+
+**Method**
+
+- **Symmetry:** points are chosen as whole orbits under a symmetry group. The groups tried are none, one mirror, both mirrors, 180° rotation, one diagonal and both diagonals. With an even grid size, no lattice point lies on the mirror axes x = 49.5 or y = 49.5, which makes mirror symmetry a promising restriction.
+- **Blocking counts:** for every grid cell, the program tracks how many pairs of chosen points forbid it. Those cells are the two circles through the pair and the pair's perpendicular bisector. This makes adding and removing points fast and exact.
+- **Search moves:** it either removes a few orbits and refills greedily, or forces a new orbit in and evicts whatever conflicts with it. Recently removed orbits are temporarily tabu.
+- **Time budget:** the first half of the run compares the symmetry types. The rest is spent on the best one found by each worker.
+- **Output:** every new best is re-checked exactly before it is written to `candidate.json`.
+
+```python
+import sys, os, time, json
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+M = N*N
+MAXD = 2*99*99 + 1
+
+def circle_table():
+    dx, dy = np.meshgrid(np.arange(-99, 100), np.arange(-99, 100), indexing='ij')
+    dx = dx.ravel(); dy = dy.ravel()
+    d = dx*dx + dy*dy
+    order = np.argsort(d, kind='stable')
+    start = np.zeros(MAXD+1, np.int64)
+    np.add.at(start, d[order]+1, 1)
+    return np.cumsum(start), dx[order].astype(np.int64), dy[order].astype(np.int64)
+
+@njit
+def apply(p, q, delta, block, start, ox, oy):
+    px = p//100; py = p%100; qx = q//100; qy = q%100
+    d = (px-qx)**2 + (py-qy)**2
+    for k in range(start[d], start[d+1]):
+        x = px+ox[k]; y = py+oy[k]
+        if 0 <= x < 100 and 0 <= y < 100:
+            block[x*100+y] += delta
+        x = qx+ox[k]; y = qy+oy[k]
+        if 0 <= x < 100 and 0 <= y < 100:
+            block[x*100+y] += delta
+    A = 2*(qx-px); B = 2*(qy-py)
+    C = qx*qx+qy*qy-px*px-py*py
+    if C & 1:
+        return
+    if abs(B) >= abs(A):
+        for x in range(100):
+            num = C-A*x
+            if num % B == 0:
+                y = num//B
+                if 0 <= y < 100:
+                    block[x*100+y] += delta
+    else:
+        for y in range(100):
+            num = C-B*y
+            if num % A == 0:
+                x = num//A
+                if 0 <= x < 100:
+                    block[x*100+y] += delta
+
+# st: S points, pos of point, block, sel flag per orbit, cnt[0]=|S|
+@njit
+def add_point(p, S, pos, cnt, block, start, ox, oy):
+    n = cnt[0]
+    for i in range(n):
+        apply(p, S[i], 1, block, start, ox, oy)
+    S[n] = p
+    pos[p] = n
+    cnt[0] = n+1
+
+@njit
+def del_point(p, S, pos, cnt, block, start, ox, oy):
+    n = cnt[0]-1
+    i = pos[p]
+    last = S[n]
+    S[i] = last
+    pos[last] = i
+    pos[p] = -1
+    cnt[0] = n
+    for i in range(n):
+        apply(p, S[i], -1, block, start, ox, oy)
+
+@njit
+def add_orbit(o, orb, size, sel, S, pos, cnt, block, start, ox, oy):
+    for k in range(size[o]):
+        p = orb[o, k]
+        if block[p] != 0:
+            for j in range(k):
+                del_point(orb[o, j], S, pos, cnt, block, start, ox, oy)
+            return False
+        add_point(p, S, pos, cnt, block, start, ox, oy)
+    sel[o] = True
+    return True
+
+@njit
+def del_orbit(o, orb, size, sel, S, pos, cnt, block, start, ox, oy):
+    for k in range(size[o]):
+        del_point(orb[o, k], S, pos, cnt, block, start, ox, oy)
+    sel[o] = False
+
+@njit
+def dist(a, b):
+    return (a//100-b//100)**2 + (a%100-b%100)**2
+
+@njit
+def find_conflict(c, o, oid, S, cnt, mark):
+    n = cnt[0]
+    res = -1
+    seen = 0
+    for i in range(n):
+        d = dist(c, S[i])
+        j = mark[d]
+        if j >= 0:
+            a = S[i]; b = S[j]
+            if oid[a] == o or (oid[b] != o and np.random.random() < 0.5):
+                a = b
+            if oid[a] != o:
+                seen += 1
+                if np.random.randint(seen) == 0:
+                    res = a
+        mark[d] = i
+    for i in range(n):
+        mark[dist(c, S[i])] = -1
+    if res >= 0:
+        return res
+    for i in range(n):
+        a = S[i]
+        d = dist(c, a)
+        for j in range(n):
+            if j != i and dist(a, S[j]) == d:
+                b = S[j]
+                v = a
+                if oid[v] == o or (oid[b] != o and np.random.random() < 0.5):
+                    v = b
+                if oid[v] != o:
+                    seen += 1
+                    if np.random.randint(seen) == 0:
+                        res = v
+    return res
+
+@njit
+def fill(it, tabu, orb, size, ok, weight, sel, S, pos, cnt, block, start, ox, oy, cand):
+    m = 0
+    for o in range(size.shape[0]):
+        if ok[o] and not sel[o] and tabu[o] <= it and block[orb[o, 0]] == 0:
+            cand[m] = o
+            m += 1
+    while m > 0:
+        i = np.random.randint(m)
+        j = np.random.randint(m)
+        if weight[cand[j]] > weight[cand[i]]:
+            i = j
+        o = cand[i]
+        m -= 1
+        cand[i] = cand[m]
+        if block[orb[o, 0]] == 0:
+            add_orbit(o, orb, size, sel, S, pos, cnt, block, start, ox, oy)
+
+@njit
+def run(iters, it0, tabu, orb, size, ok, oid, weight, sel, S, pos, cnt, block, start, ox, oy, cand, mark, bestsel, best):
+    no = size.shape[0]
+    saved = np.zeros(1000, np.int64)
+    keep = np.zeros(no, np.bool_)
+    for it in range(it0, it0+iters):
+        old = cnt[0]
+        ns = 0
+        for i in range(cnt[0]):
+            p = S[i]
+            o = oid[p]
+            if orb[o, 0] == p:
+                saved[ns] = o
+                ns += 1
+        if np.random.random() < 0.6 and ns > 0:
+            forced = -1
+            bb = 1000000000
+            tries = 0
+            want = 1 + np.random.randint(30)
+            found = 0
+            while found < want and tries < 500:
+                tries += 1
+                o = np.random.randint(no)
+                if ok[o] and not sel[o] and tabu[o] <= it:
+                    found += 1
+                    b = block[orb[o, 0]]
+                    if b < bb:
+                        bb = b
+                        forced = o
+            if forced >= 0:
+                good = True
+                for k in range(size[forced]):
+                    c = orb[forced, k]
+                    while block[c] > 0:
+                        v = find_conflict(c, forced, oid, S, cnt, mark)
+                        if v < 0:
+                            good = False
+                            break
+                        u = oid[v]
+                        # partially added orbit is never removed here
+                        del_orbit(u, orb, size, sel, S, pos, cnt, block, start, ox, oy)
+                        tabu[u] = it + 5 + np.random.randint(40)
+                    if not good:
+                        for j in range(k):
+                            del_point(orb[forced, j], S, pos, cnt, block, start, ox, oy)
+                        break
+                    add_point(c, S, pos, cnt, block, start, ox, oy)
+                if good:
+                    sel[forced] = True
+        else:
+            r = 1 + np.random.randint(4)
+            for t in range(r):
+                if cnt[0] == 0:
+                    break
+                u = oid[S[np.random.randint(cnt[0])]]
+                del_orbit(u, orb, size, sel, S, pos, cnt, block, start, ox, oy)
+                tabu[u] = it + 2 + np.random.randint(10)
+        fill(it, tabu, orb, size, ok, weight, sel, S, pos, cnt, block, start, ox, oy, cand)
+        if cnt[0] > best[0]:
+            best[0] = cnt[0]
+            bestsel[:] = sel[:]
+        if cnt[0] < old and np.random.random() > 0.01*np.exp(-(old-cnt[0]-1)*1.0) or cnt[0] < best[0]-10:
+            keep[:] = False
+            for i in range(ns):
+                keep[saved[i]] = True
+            for o in range(no):
+                if sel[o] and not keep[o]:
+                    del_orbit(o, orb, size, sel, S, pos, cnt, block, start, ox, oy)
+            for i in range(ns):
+                if not sel[saved[i]]:
+                    add_orbit(saved[i], orb, size, sel, S, pos, cnt, block, start, ox, oy)
+
+def valid(pts):
+    a = np.array(pts, np.int64)
+    for i in range(len(a)):
+        d = ((a-a[i])**2).sum(1)
+        if len(np.unique(d)) != len(d):
+            return False
+    return True
+
+def sym_maps(name):
+    I = lambda x, y: (x, y)
+    X = lambda x, y: (99-x, y)
+    Y = lambda x, y: (x, 99-y)
+    R = lambda x, y: (99-x, 99-y)
+    D = lambda x, y: (y, x)
+    E = lambda x, y: (99-y, 99-x)
+    return {'none': [I], 'mx': [I, X], 'mxy': [I, X, Y, R], 'rot2': [I, R],
+            'diag': [I, D], 'dd': [I, D, E, R]}[name]
+
+class State:
+    def __init__(self, name, tab, rng):
+        self.name = name
+        self.start, self.ox, self.oy = tab
+        maps = sym_maps(name)
+        orbs = []
+        self.oid = np.full(M, -1, np.int64)
+        for p in range(M):
+            if self.oid[p] >= 0:
+                continue
+            o = sorted({a*100+b for a, b in (f(p//100, p % 100) for f in maps)})
+            self.oid[o] = len(orbs)
+            orbs.append(o)
+        no = len(orbs)
+        self.orb = np.zeros((no, 4), np.int64)
+        self.size = np.array([len(o) for o in orbs], np.int64)
+        for i, o in enumerate(orbs):
+            self.orb[i, :len(o)] = o
+        self.ok = np.array([valid([(p//100, p % 100) for p in o]) for o in orbs])
+        cen = np.array([(o[0]//100-49.5)**2+(o[0] % 100-49.5)**2 for o in orbs])
+        beta = rng.choice([0.0, 0.5, 2.0])
+        self.weight = beta*cen/cen.max()+rng.random(no)
+        self.sel = np.zeros(no, bool)
+        self.bestsel = np.zeros(no, bool)
+        self.S = np.zeros(1000, np.int64)
+        self.pos = np.full(M, -1, np.int64)
+        self.cnt = np.zeros(1, np.int64)
+        self.best = np.zeros(1, np.int64)
+        self.block = np.zeros(M, np.int64)
+        self.tabu = np.zeros(no, np.int64)
+        self.cand = np.zeros(no, np.int64)
+        self.mark = np.full(MAXD, -1, np.int64)
+        self.it = 0
+
+    def go(self, iters):
+        run(iters, self.it, self.tabu, self.orb, self.size, self.ok, self.oid, self.weight,
+            self.sel, self.S, self.pos, self.cnt, self.block, self.start, self.ox, self.oy,
+            self.cand, self.mark, self.bestsel, self.best)
+        self.it += iters
+
+    def points(self):
+        return [[int(p)//100, int(p) % 100] for o in np.nonzero(self.bestsel)[0]
+                for p in self.orb[o, :self.size[o]]]
+
+def worker(w, seed, names, shared, lock, t0):
+    rng = np.random.default_rng([seed, w])
+    np.random.seed((seed*2+w) % (2**32))
+    @njit
+    def seed_nb(s):
+        np.random.seed(s)
+    seed_nb((seed*2+w) % (2**32))
+    tab = circle_table()
+
+    def report(st):
+        if st.best[0] > shared.value:
+            pts = st.points()
+            with lock:
+                if len(pts) > shared.value and valid(pts):
+                    shared.value = len(pts)
+                    with open(f'tmp{w}.json', 'w') as f:
+                        json.dump({'points': pts}, f)
+                    os.replace(f'tmp{w}.json', 'candidate.json')
+                    print(f'{time.time()-t0:.0f}s w{w} {st.name} best {len(pts)} it {st.it}', flush=True)
+
+    def spend(st, until):
+        chunk = 20
+        while time.time() < until:
+            t = time.time()
+            st.go(chunk)
+            report(st)
+            if time.time()-t < 0.5:
+                chunk *= 2
+
+    states = []
+    explore_end = t0+140
+    for i, name in enumerate(names):
+        st = State(name, tab, rng)
+        now = time.time()
+        spend(st, now+max(5, (explore_end-now)/(len(names)-i)))
+        print(f'w{w} explored {name}: {st.best[0]} iters {st.it}', flush=True)
+        states.append(st)
+    states.sort(key=lambda s: -s.best[0])
+    spend(states[0], t0+240)
+    print(f'w{w} after main {states[0].name}: {states[0].best[0]}', flush=True)
+    # second stage: runner-up, then the leader again
+    spend(states[1], t0+255)
+    spend(states[0], t0+282)
+    print(f'w{w} final', [(s.name, int(s.best[0]), s.it) for s in states], flush=True)
+
+if __name__ == '__main__':
+    t0 = time.time()
+    seed = int(sys.argv[1])
+    shared = mp.Value('i', 0)
+    lock = mp.Lock()
+    groups = [['mx', 'mxy', 'none'], ['rot2', 'dd', 'diag']]
+    ps = [mp.Process(target=worker, args=(w, seed, groups[w], shared, lock, t0)) for w in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, t0+292-time.time()))
+        if p.is_alive():
+            p.kill()
+    print('FINAL SCORE', shared.value)
+```
+
+===== USER 2b1e653b65b7
+Program 1 finished. Exit status: ok. Run time: 283.0 s. candidate.json written: yes. Last 4,000 characters of output:
+
+5s w0 mx best 116 it 20
+5s w0 mx best 118 it 40
+5s w0 mx best 120 it 80
+5s w0 mx best 126 it 160
+5s w0 mx best 132 it 640
+5s w0 mx best 136 it 1280
+6s w0 mx best 138 it 2560
+7s w0 mx best 140 it 5120
+12s w0 mx best 142 it 14080
+28s w0 mx best 144 it 42240
+41s w0 mx best 146 it 66560
+43s w0 mx best 148 it 70400
+w0 explored mx: 148 iters 76800
+w1 explored rot2: 142 iters 80640
+w1 explored dd: 148 iters 47340
+w0 explored mxy: 148 iters 44780
+w0 explored none: 139 iters 148460
+w1 explored diag: 146 iters 81900
+w0 after main mx: 148
+w1 after main dd: 148
+w1 final [('dd', 148, 170180), ('diag', 146, 110040), ('rot2', 142, 80640)]
+w0 final [('mx', 148, 308440), ('mxy', 148, 60120), ('none', 139, 148460)]
+FINAL SCORE 148
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 2b1e653b65b7
+The first run reached 148 under three different symmetry types, so this version aims to search much harder rather than change the basic idea.
+
+- **Faster bisector updates:** it steps directly between lattice points on the line, using precomputed gcds and modular inverses, instead of testing all 100 columns.
+- **Faster conflict finding:** each chosen point keeps a table from distance to neighbour. Finding everything a new point conflicts with now takes linear rather than quadratic time.
+- **Cheaper undo:** rejected moves are rolled back from a log instead of rescanning all orbits.
+- **Escaping plateaus:** it occasionally clears a random disk and refills it, and returns to the best solution if it drifts too far below it.
+- **Final polish:** the best symmetric solutions are searched again with symmetry removed, which can gain single extra points.
+
+```python
+import sys, os, time, json
+from collections import namedtuple
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+M = 10000
+MAXD = 2*99*99 + 1
+CAP = 400
+
+St = namedtuple('St', 'start ox oy gcd inv orb size ok oid weight sel S pos cnt row free nb block tabu cand mark best bestsel log nlog pa pb deg')
+
+@njit
+def apply(st, p, q, delta):
+    block = st.block
+    px = p//100; py = p%100; qx = q//100; qy = q%100
+    a = qx-px; b = qy-py
+    d = a*a+b*b
+    for k in range(st.start[d], st.start[d+1]):
+        ux = st.ox[k]; uy = st.oy[k]
+        x = px+ux; y = py+uy
+        if 0 <= x < 100 and 0 <= y < 100:
+            block[x*100+y] += delta
+        x = qx+ux; y = qy+uy
+        if 0 <= x < 100 and 0 <= y < 100:
+            block[x*100+y] += delta
+    C = qx*qx+qy*qy-px*px-py*py
+    if C & 1:
+        return
+    c = C//2
+    g = st.gcd[abs(a), abs(b)]
+    if c % g != 0:
+        return
+    a //= g; b //= g; c //= g
+    if b == 0:
+        x = c//a
+        if 0 <= x < 100:
+            for y in range(100):
+                block[x*100+y] += delta
+        return
+    m = abs(b)
+    iv = st.inv[m, a % m]
+    x = ((c % m)*iv) % m
+    if x >= 100:
+        return
+    y = (c-a*x)//b
+    step = -a if b > 0 else a
+    while x < 100:
+        if 0 <= y < 100:
+            block[x*100+y] += delta
+        x += m
+        y += step
+
+@njit
+def dist(a, b):
+    return (a//100-b//100)**2 + (a%100-b%100)**2
+
+@njit
+def add_point(st, p):
+    n = st.cnt[0]
+    r = st.free[n]
+    st.row[p] = r
+    for i in range(n):
+        a = st.S[i]
+        d = dist(a, p)
+        st.nb[r, d] = a
+        st.nb[st.row[a], d] = p
+        apply(st, p, a, 1)
+    st.S[n] = p
+    st.pos[p] = n
+    st.cnt[0] = n+1
+
+@njit
+def del_point(st, p):
+    n = st.cnt[0]-1
+    i = st.pos[p]
+    last = st.S[n]
+    st.S[i] = last
+    st.pos[last] = i
+    st.pos[p] = -1
+    st.cnt[0] = n
+    r = st.row[p]
+    for i in range(n):
+        a = st.S[i]
+        d = dist(a, p)
+        st.nb[r, d] = -1
+        st.nb[st.row[a], d] = -1
+        apply(st, p, a, -1)
+    st.free[n] = r
+
+@njit
+def add_orbit(st, o):
+    for k in range(st.size[o]):
+        p = st.orb[o, k]
+        if st.block[p] != 0 or st.cnt[0] >= CAP-1:
+            for j in range(k):
+                del_point(st, st.orb[o, j])
+            return False
+        add_point(st, p)
+    st.sel[o] = True
+    return True
+
+@njit
+def del_orbit(st, o):
+    for k in range(st.size[o]):
+        del_point(st, st.orb[o, k])
+    st.sel[o] = False
+
+@njit
+def record(st, code):
+    if st.nlog[0] < st.log.shape[0]:
+        st.log[st.nlog[0]] = code
+        st.nlog[0] += 1
+
+@njit
+def evict(st, c, forced, it):
+    n = st.cnt[0]
+    m = 0
+    for i in range(n):
+        a = st.S[i]
+        d = dist(a, c)
+        b = st.nb[st.row[a], d]
+        if b >= 0:
+            st.pa[m] = a; st.pb[m] = b
+            m += 1
+        j = st.mark[d]
+        if j >= 0:
+            st.pa[m] = a; st.pb[m] = j
+            m += 1
+        st.mark[d] = a
+    for i in range(n):
+        st.mark[dist(st.S[i], c)] = -1
+    if m == 0:
+        return False
+    for i in range(m):
+        st.deg[st.oid[st.pa[i]]] += 1
+        st.deg[st.oid[st.pb[i]]] += 1
+    s = np.random.randint(m)
+    ok = True
+    for t in range(m):
+        i = (s+t) % m
+        u = st.oid[st.pa[i]]
+        v = st.oid[st.pb[i]]
+        if (u != forced and not st.sel[u]) or (v != forced and not st.sel[v]):
+            continue
+        if u == forced:
+            u = v
+        elif v != forced:
+            x = st.deg[u] + 1.5*np.random.random()
+            y = st.deg[v] + 1.5*np.random.random()
+            if y > x:
+                u = v
+        if u == forced:
+            ok = False
+            break
+        del_orbit(st, u)
+        record(st, -u-1)
+        st.tabu[u] = it + 5 + np.random.randint(30)
+    for i in range(m):
+        st.deg[st.oid[st.pa[i]]] = 0
+        st.deg[st.oid[st.pb[i]]] = 0
+    return ok
+
+@njit
+def fill(st, it):
+    m = 0
+    for o in range(st.size.shape[0]):
+        if st.block[st.orb[o, 0]] == 0 and st.ok[o] and not st.sel[o] and st.tabu[o] <= it:
+            st.cand[m] = o
+            m += 1
+    while m > 0:
+        i = np.random.randint(m)
+        j = np.random.randint(m)
+        if st.weight[st.cand[j]] > st.weight[st.cand[i]]:
+            i = j
+        o = st.cand[i]
+        m -= 1
+        st.cand[i] = st.cand[m]
+        if st.block[st.orb[o, 0]] == 0:
+            if add_orbit(st, o):
+                record(st, o+1)
+
+@njit
+def save_best(st):
+    if st.cnt[0] > st.best[0]:
+        st.best[0] = st.cnt[0]
+        st.bestsel[:] = st.sel[:]
+
+@njit
+def restore(st):
+    no = st.size.shape[0]
+    for o in range(no):
+        if st.sel[o] and not st.bestsel[o]:
+            del_orbit(st, o)
+    for o in range(no):
+        if st.bestsel[o] and not st.sel[o]:
+            add_orbit(st, o)
+
+@njit
+def run(st, iters, it0):
+    no = st.size.shape[0]
+    for it in range(it0, it0+iters):
+        old = st.cnt[0]
+        st.nlog[0] = 0
+        big = np.random.random() < 0.0002
+        if big and old > 0:
+            c = st.S[np.random.randint(old)]
+            if np.random.random() < 0.5:
+                c = np.random.randint(M)
+            rad = (10+np.random.randint(35))**2
+            for o in range(no):
+                if st.sel[o] and dist(st.orb[o, 0], c) <= rad:
+                    del_orbit(st, o)
+                    st.tabu[o] = it + 3 + np.random.randint(30)
+        elif np.random.random() < 0.7:
+            forced = -1
+            bb = 1e18
+            want = 1 + np.random.randint(40)
+            found = 0
+            tries = 0
+            while found < want and tries < 300:
+                tries += 1
+                o = np.random.randint(no)
+                if st.ok[o] and not st.sel[o] and st.tabu[o] <= it:
+                    found += 1
+                    b = st.block[st.orb[o, 0]] - st.weight[o]
+                    if b < bb:
+                        bb = b
+                        forced = o
+            if forced >= 0:
+                added = 0
+                good = True
+                for k in range(st.size[forced]):
+                    c = st.orb[forced, k]
+                    while st.block[c] > 0 and good:
+                        good = evict(st, c, forced, it)
+                    if not good:
+                        break
+                    add_point(st, c)
+                    added += 1
+                if good:
+                    st.sel[forced] = True
+                    record(st, forced+1)
+                else:
+                    for j in range(added):
+                        del_point(st, st.orb[forced, j])
+        else:
+            r = 1 + np.random.randint(3)
+            for t in range(r):
+                if st.cnt[0] == 0:
+                    break
+                u = st.oid[st.S[np.random.randint(st.cnt[0])]]
+                del_orbit(st, u)
+                record(st, -u-1)
+                st.tabu[u] = it + 2 + np.random.randint(10)
+        fill(st, it)
+        save_best(st)
+        new = st.cnt[0]
+        if not big and new < old and np.random.random() > 0.01*np.exp(-0.7*(old-new-1)):
+            for i in range(st.nlog[0]-1, -1, -1):
+                code = st.log[i]
+                if code > 0:
+                    del_orbit(st, code-1)
+                else:
+                    add_orbit(st, -code-1)
+        if it % 4000 == 3999 and st.cnt[0] < st.best[0]-8:
+            restore(st)
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+def tables():
+    dx, dy = np.meshgrid(np.arange(-99, 100), np.arange(-99, 100), indexing='ij')
+    dx = dx.ravel(); dy = dy.ravel()
+    d = dx*dx+dy*dy
+    order = np.argsort(d, kind='stable')
+    start = np.zeros(MAXD+1, np.int64)
+    np.add.at(start, d[order]+1, 1)
+    g = np.gcd.outer(np.arange(100), np.arange(100)).astype(np.int64)
+    inv = np.zeros((100, 100), np.int64)
+    for m in range(2, 100):
+        for a in range(1, m):
+            if np.gcd(a, m) == 1:
+                inv[m, a] = pow(a, -1, m)
+    return np.cumsum(start), dx[order].astype(np.int64), dy[order].astype(np.int64), g, inv
+
+def valid(pts):
+    a = np.array(pts, np.int64)
+    if len(set(map(tuple, pts))) != len(pts):
+        return False
+    for i in range(len(a)):
+        d = ((a-a[i])**2).sum(1)
+        if len(np.unique(d)) != len(d):
+            return False
+    return True
+
+MAPS = {
+    'none': [lambda x, y: (x, y)],
+    'mx': [lambda x, y: (x, y), lambda x, y: (99-x, y)],
+    'mxy': [lambda x, y: (x, y), lambda x, y: (99-x, y), lambda x, y: (x, 99-y), lambda x, y: (99-x, 99-y)],
+    'dd': [lambda x, y: (x, y), lambda x, y: (y, x), lambda x, y: (99-y, 99-x), lambda x, y: (99-x, 99-y)],
+    'diag': [lambda x, y: (x, y), lambda x, y: (y, x)],
+}
+
+def make(name, tab, rng):
+    oid = np.full(M, -1, np.int64)
+    orbs = []
+    for p in range(M):
+        if oid[p] >= 0:
+            continue
+        o = sorted({a*100+b for a, b in (f(p//100, p % 100) for f in MAPS[name])})
+        oid[o] = len(orbs)
+        orbs.append(o)
+    no = len(orbs)
+    orb = np.zeros((no, 4), np.int64)
+    size = np.array([len(o) for o in orbs], np.int64)
+    for i, o in enumerate(orbs):
+        orb[i, :len(o)] = o
+    ok = np.array([valid([(p//100, p % 100) for p in o]) for o in orbs])
+    cen = np.array([(o[0]//100-49.5)**2+(o[0] % 100-49.5)**2 for o in orbs])
+    weight = rng.choice([0.0, 0.3, 1.0, 3.0])*cen/cen.max()+rng.random(no)
+    z = lambda n: np.zeros(n, np.int64)
+    return St(*tab, orb, size, ok, oid, weight, np.zeros(no, bool), z(CAP), np.full(M, -1, np.int64), z(1),
+              z(M), np.arange(CAP, dtype=np.int64), np.full((CAP, MAXD), -1, np.int16), z(M), z(no), z(no),
+              np.full(MAXD, -1, np.int64), z(1), np.zeros(no, bool), z(4000), z(1), z(2*CAP), z(2*CAP), z(no))
+
+def points(st):
+    return [[int(p)//100, int(p) % 100] for o in np.nonzero(st.bestsel)[0] for p in st.orb[o, :st.size[o]]]
+
+def worker(w, seed, tab, shared, lock, t0):
+    rng = np.random.default_rng([seed, w])
+    seed_nb((seed*2+w) % (2**32))
+    pool = []
+
+    def spend(name, st, it, until):
+        chunk = 50
+        while time.time() < until:
+            t = time.time()
+            run(st, chunk, it)
+            it += chunk
+            if st.best[0] > shared.value:
+                pts = points(st)
+                with lock:
+                    if len(pts) > shared.value and valid(pts):
+                        shared.value = len(pts)
+                        with open(f'tmp{w}.json', 'w') as f:
+                            json.dump({'points': pts}, f)
+                        os.replace(f'tmp{w}.json', 'candidate.json')
+                        print(f'{time.time()-t0:.0f}s w{w} {name} best {len(pts)} it {it}', flush=True)
+            if time.time()-t < 0.5:
+                chunk *= 2
+        return it
+
+    names = ['mxy', 'mx'] if w == 0 else ['dd', 'mxy']
+    k = 0
+    while time.time() < t0+130:
+        name = names[k % 2]
+        k += 1
+        st = make(name, tab, rng)
+        it = spend(name, st, 0, min(t0+135, time.time()+(18 if name == 'mxy' else 27)))
+        print(f'w{w} run {name}: {st.best[0]} iters {it}', flush=True)
+        pool.append((int(st.best[0]), rng.random(), name, st, it))
+        pool.sort(reverse=True)
+        del pool[3:]
+
+    def polish(src, until):
+        st = make('none', tab, rng)
+        for x, y in points(src):
+            add_orbit(st, x*100+y)
+        save_best(st)
+        spend('polish', st, 0, until)
+        print(f'w{w} polish from {src.best[0]} -> {st.best[0]}', flush=True)
+
+    _, _, name, st, it = pool[0]
+    restore(st)
+    spend(name, st, it, t0+215)
+    print(f'w{w} extended {name}: {st.best[0]}', flush=True)
+    polish(st, t0+250)
+    _, _, name2, st2, it2 = pool[1]
+    polish(st2, t0+281)
+
+if __name__ == '__main__':
+    t0 = time.time()
+    seed = int(sys.argv[1])
+    tab = tables()
+    # compile once before forking
+    warm = make('mx', tab, np.random.default_rng(0))
+    seed_nb(1)
+    run(warm, 30, 0)
+    restore(warm)
+    print(f'compiled {time.time()-t0:.0f}s', flush=True)
+    shared = mp.Value('i', 0)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(w, seed, tab, shared, lock, t0)) for w in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, t0+290-time.time()))
+        if p.is_alive():
+            p.kill()
+    print('FINAL SCORE', shared.value)
+```
+
+===== USER 2b1e653b65b7
+Program 2 finished. Exit status: ok. Run time: 281.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 7s
+7s w0 mxy best 132 it 50
+7s w0 mxy best 136 it 150
+7s w1 dd best 144 it 350
+11s w1 dd best 148 it 5550
+w0 run mxy: 148 iters 23150
+w1 run dd: 148 iters 32750
+w0 run mx: 144 iters 67150
+w1 run mxy: 144 iters 23950
+w0 run mxy: 148 iters 22350
+w1 run dd: 148 iters 33550
+w0 run mx: 144 iters 67150
+w1 run mxy: 148 iters 23150
+w0 run mxy: 148 iters 23150
+w1 run dd: 148 iters 34350
+w0 run mx: 144 iters 43150
+w1 run mxy: 144 iters 11950
+w0 extended mxy: 148
+w1 extended dd: 148
+w0 polish from 148 -> 148
+w1 polish from 148 -> 148
+253s w1 polish best 149 it 6350
+257s w1 polish best 150 it 25550
+w1 polish from 148 -> 150
+w0 polish from 148 -> 148
+FINAL SCORE 150
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 2b1e653b65b7

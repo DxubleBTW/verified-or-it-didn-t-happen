@@ -1,0 +1,539 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 418331751067. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 418331751067
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 418331751067
+This program runs a tabu/annealing local search over sets that are unions of symmetry orbits (mirror, central, double mirror, diagonal). It keeps the set valid at every step. In the last part of the run it relaxes the best symmetric set to weaker symmetry. Each improvement is checked independently before `candidate.json` is updated. I have not run it, so I can't say what size it reaches.
+
+```python
+import sys, time, json, os
+T0 = time.time()
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+M = N * N
+LIMIT = 278.0
+
+
+def tables():
+    by = {}
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            d = dx * dx + dy * dy
+            if d:
+                by.setdefault(d, []).append((dx, dy))
+    mx = 2 * 99 * 99 + 2
+    st = np.zeros(mx + 1, np.int64)
+    ox, oy = [], []
+    for d in range(mx):
+        st[d] = len(ox)
+        for a, b in by.get(d, ()):
+            ox.append(a)
+            oy.append(b)
+    st[mx] = len(ox)
+    inv = np.zeros((100, 100), np.int64)
+    gcd = np.zeros((100, 100), np.int64)
+    for a in range(100):
+        for m in range(100):
+            gcd[a, m] = np.gcd(a, m)
+            if m > 1 and gcd[a, m] == 1:
+                inv[a, m] = pow(a, -1, m)
+    return st, np.array(ox, np.int64), np.array(oy, np.int64), inv, gcd
+
+
+def orbits(mode):
+    e = 99
+    fs = {
+        0: [lambda x, y: (x, y)],
+        1: [lambda x, y: (x, y), lambda x, y: (e - x, y)],
+        2: [lambda x, y: (x, y), lambda x, y: (e - x, e - y)],
+        3: [lambda x, y: (x, y), lambda x, y: (e - x, y),
+            lambda x, y: (x, e - y), lambda x, y: (e - x, e - y)],
+        4: [lambda x, y: (x, y), lambda x, y: (y, x)],
+        5: [lambda x, y: (x, y), lambda x, y: (y, x),
+            lambda x, y: (e - y, e - x), lambda x, y: (e - x, e - y)],
+    }[mode]
+    orb = np.zeros(M, np.int64)
+    mem = np.zeros((M, 4), np.int64)
+    osz = np.zeros(M, np.int64)
+    for x in range(N):
+        for y in range(N):
+            s = sorted({a * N + b for a, b in (f(x, y) for f in fs)})
+            v = x * N + y
+            orb[v] = s[0]
+            osz[v] = len(s)
+            for i, p in enumerate(s):
+                mem[v, i] = p
+    reps = np.array([v for v in range(M) if orb[v] == v], np.int64)
+    return orb, mem, osz, reps, len(fs)
+
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit
+def pair_update(p, a, s, cnt, st, ox, oy, inv, gcd):
+    px = p // 100
+    py = p % 100
+    ax = a // 100
+    ay = a % 100
+    dx = ax - px
+    dy = ay - py
+    d = dx * dx + dy * dy
+    for k in range(st[d], st[d + 1]):
+        x = px + ox[k]
+        y = py + oy[k]
+        if x >= 0 and x < 100 and y >= 0 and y < 100:
+            cnt[x * 100 + y] += s
+        x = ax + ox[k]
+        y = ay + oy[k]
+        if x >= 0 and x < 100 and y >= 0 and y < 100:
+            cnt[x * 100 + y] += s
+    g = gcd[abs(dx), abs(dy)]
+    C = ax * ax + ay * ay - px * px - py * py
+    if C % (2 * g) != 0:
+        return
+    m = C // (2 * g)
+    u = dx // g
+    w = dy // g
+    if abs(w) >= abs(u):
+        q = abs(w)
+        x = 0
+        if q > 1:
+            x = (m % q) * inv[u % q, q] % q
+        while x < 100:
+            y = (m - u * x) // w
+            if y >= 0 and y < 100:
+                cnt[x * 100 + y] += s
+            x += q
+    else:
+        q = abs(u)
+        y = 0
+        if q > 1:
+            y = (m % q) * inv[w % q, q] % q
+        while y < 100:
+            x = (m - w * y) // u
+            if x >= 0 and x < 100:
+                cnt[x * 100 + y] += s
+            y += q
+
+
+@njit
+def add_pt(p, L, pos, n, cnt, st, ox, oy, inv, gcd):
+    for i in range(n):
+        pair_update(p, L[i], 1, cnt, st, ox, oy, inv, gcd)
+    L[n] = p
+    pos[p] = n
+    return n + 1
+
+
+@njit
+def rem_pt(p, L, pos, n, cnt, st, ox, oy, inv, gcd):
+    i = pos[p]
+    n -= 1
+    L[i] = L[n]
+    pos[L[i]] = i
+    pos[p] = -1
+    for j in range(n):
+        pair_update(p, L[j], -1, cnt, st, ox, oy, inv, gcd)
+    return n
+
+
+@njit
+def evaluate(v, L, pos, n, orb, mem, osz, st, ox, oy, head, nxt, pa, pb, out):
+    # returns (cost in points, number of orbits to remove); cost 9999 = reject
+    CAP = 64
+    n2 = n
+    for k in range(osz[v]):
+        q = mem[v, k]
+        if q != v:
+            L[n2] = q
+            pos[q] = n2
+            n2 += 1
+    vx = v // 100
+    vy = v % 100
+    ov = orb[v]
+    P = 0
+    ok = True
+    done = 0
+    for i in range(n2):
+        a = L[i]
+        ax = a // 100
+        ay = a % 100
+        d = (ax - vx) ** 2 + (ay - vy) ** 2
+        done = i + 1
+        j = head[d]
+        nxt[i] = j
+        head[d] = i
+        while j >= 0:
+            if P >= CAP:
+                ok = False
+                break
+            pa[P] = orb[a]
+            pb[P] = orb[L[j]]
+            P += 1
+            j = nxt[j]
+        if not ok:
+            break
+        for k in range(st[d], st[d + 1]):
+            x = ax + ox[k]
+            y = ay + oy[k]
+            if x >= 0 and x < 100 and y >= 0 and y < 100:
+                b = x * 100 + y
+                if b != v and pos[b] >= 0:
+                    if P >= CAP:
+                        ok = False
+                        break
+                    pa[P] = orb[a]
+                    pb[P] = orb[b]
+                    P += 1
+        if not ok:
+            break
+    for i in range(done):
+        a = L[i]
+        head[(a // 100 - vx) ** 2 + (a % 100 - vy) ** 2] = -1
+    for i in range(n, n2):
+        pos[L[i]] = -1
+    if not ok:
+        return 9999, 0
+    for i in range(P):
+        if pa[i] == ov and pb[i] == ov:
+            return 9999, 0
+        if pa[i] == ov:
+            pa[i] = pb[i]
+        elif pb[i] == ov:
+            pb[i] = pa[i]
+    cost = 0
+    r = 0
+    while P > 0:
+        pick = -1
+        for i in range(P):
+            if pa[i] == pb[i]:
+                pick = pa[i]
+                break
+        if pick < 0:
+            bd = -1.0
+            for i in range(P):
+                for side in range(2):
+                    o = pa[i] if side == 0 else pb[i]
+                    c = 0
+                    for j in range(P):
+                        if pa[j] == o or pb[j] == o:
+                            c += 1
+                    f = c / osz[o] + 0.01 * np.random.random()
+                    if f > bd:
+                        bd = f
+                        pick = o
+        out[r] = pick
+        r += 1
+        cost += osz[pick]
+        m = 0
+        for i in range(P):
+            if pa[i] != pick and pb[i] != pick:
+                pa[m] = pa[i]
+                pb[m] = pb[i]
+                m += 1
+        P = m
+    return cost, r
+
+
+@njit
+def run(iters, T, K, L, pos, n, cnt, tabu, it0, orb, mem, osz, reps, bad, gs,
+        st, ox, oy, inv, gcd, best, nb):
+    head = np.full(20000, -1, np.int64)
+    nxt = np.zeros(1000, np.int64)
+    pa = np.zeros(80, np.int64)
+    pb = np.zeros(80, np.int64)
+    out = np.zeros(80, np.int64)
+    bout = np.zeros(80, np.int64)
+    hist = np.zeros(41, np.int64)
+    cand = np.zeros(M, np.int64)
+    for it in range(it0, it0 + iters):
+        hist[:] = 0
+        for v in reps:
+            if pos[v] < 0 and cnt[v] <= 40 and tabu[v] <= it and not bad[v]:
+                hist[cnt[v]] += 1
+        want = 2 * K + np.random.randint(0, 4 * K)
+        th = 0
+        s = hist[0]
+        while s < want and th < 40:
+            th += 1
+            s += hist[th]
+        nc = 0
+        for v in reps:
+            if pos[v] < 0 and cnt[v] <= th and tabu[v] <= it and not bad[v]:
+                cand[nc] = v
+                nc += 1
+        if nc == 0:
+            continue
+        # zero-count cells are always examined first
+        z = 0
+        for i in range(nc):
+            if cnt[cand[i]] == 0:
+                t = cand[z]
+                cand[z] = cand[i]
+                cand[i] = t
+                z += 1
+        bv = -1
+        bs = -1e9
+        br = 0
+        for k in range(min(K, nc)):
+            if k < z:
+                j = np.random.randint(k, z)
+            else:
+                j = np.random.randint(k, nc)
+            v = cand[j]
+            cand[j] = cand[k]
+            cand[k] = v
+            c, r = evaluate(v, L, pos, n, orb, mem, osz, st, ox, oy,
+                            head, nxt, pa, pb, out)
+            if c >= 9999:
+                continue
+            f = osz[v] - c + 0.5 * np.random.random()
+            if f > bs:
+                bs = f
+                bv = v
+                br = r
+                for i in range(r):
+                    bout[i] = out[i]
+        if bv < 0:
+            continue
+        delta = osz[bv]
+        for i in range(br):
+            delta -= osz[bout[i]]
+        if delta < 0 and np.random.random() >= np.exp(delta / (gs * T)):
+            continue
+        for i in range(br):
+            o = bout[i]
+            for k in range(osz[o]):
+                n = rem_pt(mem[o, k], L, pos, n, cnt, st, ox, oy, inv, gcd)
+            tabu[o] = it + 4 + np.random.randint(0, 10)
+        for k in range(osz[bv]):
+            n = add_pt(mem[bv, k], L, pos, n, cnt, st, ox, oy, inv, gcd)
+        if n > nb:
+            nb = n
+            for i in range(n):
+                best[i] = L[i]
+    return n, nb
+
+
+def valid(pts):
+    s = [tuple(p) for p in pts]
+    if len(set(s)) != len(s):
+        return False
+    for a in s:
+        seen = set()
+        for b in s:
+            if a != b:
+                d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+                if d in seen:
+                    return False
+                seen.add(d)
+    return True
+
+
+def worker(w, seed, q):
+    tb = tables()
+    st, ox, oy, inv, gcd = tb
+    seed_nb((seed * 7919 + w * 104729 + 17) % (2 ** 31))
+    rng = np.random.default_rng([seed % (2 ** 63), w])
+    cache = {}
+    glob = [0, None]
+
+    def getmode(m):
+        if m not in cache:
+            o = orbits(m)
+            orb, mem, osz, reps, gs = o
+            bad = np.zeros(M, np.bool_)
+            L = np.zeros(1000, np.int64)
+            pos = np.full(M, -1, np.int64)
+            head = np.full(20000, -1, np.int64)
+            nxt = np.zeros(1000, np.int64)
+            a = np.zeros(80, np.int64)
+            b = np.zeros(80, np.int64)
+            c = np.zeros(80, np.int64)
+            for v in reps:
+                r = evaluate(int(v), L, pos, 0, orb, mem, osz, st, ox, oy,
+                             head, nxt, a, b, c)
+                bad[v] = r[0] >= 9999
+            cache[m] = o + (bad,)
+        return cache[m]
+
+    def go(mode, dur, Th, Tl, start=None):
+        orb, mem, osz, reps, gs, bad = getmode(mode)
+        L = np.zeros(1000, np.int64)
+        pos = np.full(M, -1, np.int64)
+        cnt = np.zeros(M, np.int64)
+        tabu = np.zeros(M, np.int64)
+        best = np.zeros(1000, np.int64)
+        n = 0
+        if start is not None:
+            for p in start:
+                n = add_pt(int(p), L, pos, n, cnt, st, ox, oy, inv, gcd)
+            best[:n] = L[:n]
+        nb = n
+        it = 1
+        t0 = time.time()
+        end = min(t0 + dur, T0 + LIMIT)
+        chunk = 100
+        while True:
+            now = time.time()
+            if now >= end:
+                break
+            f = (now - t0) / dur
+            T = Th * (Tl / Th) ** f
+            n, nb = run(chunk, T, 12, L, pos, n, cnt, tabu, it, orb, mem, osz,
+                        reps, bad, gs, st, ox, oy, inv, gcd, best, nb)
+            it += chunk
+            el = time.time() - now
+            if it > 200:
+                chunk = max(20, min(20000, int(chunk * 0.3 / max(el, 0.01))))
+            if nb > glob[0]:
+                glob[0] = nb
+                glob[1] = best[:nb].copy()
+                q.put(("best", w, mode, [int(p) for p in glob[1]]))
+        q.put(("log", "w%d mode%d dur%.0f T%.2f-%.2f best=%d final=%d iters=%d t=%.0f"
+               % (w, mode, dur, Th, Tl, nb, n, it, time.time() - T0)))
+        return nb, best[:nb].copy()
+
+    try:
+        go(3, 1.0, 0.3, 0.2)  # compile and early candidate
+        res = {}
+        sols = []
+        for m in ([3, 1, 5] if w == 0 else [2, 4, 0]):
+            nb, s = go(m, 20, 0.5, 0.12)
+            res[m] = nb
+            sols.append((nb, m, s))
+        # both workers have good knowledge of only their own modes; try 3 and 1 too
+        if w == 1:
+            for m in (3, 1):
+                nb, s = go(m, 20, 0.4, 0.1)
+                res[m] = nb
+                sols.append((nb, m, s))
+        while time.time() - T0 < 225:
+            order = sorted(res, key=lambda m: -res[m])
+            m = order[0] if rng.random() < 0.75 else order[1]
+            Th = float(rng.choice([0.3, 0.45, 0.6]))
+            nb, s = go(m, min(30, max(5, 232 - (time.time() - T0))), Th, 0.1)
+            res[m] = max(res[m], nb)
+            sols.append((nb, m, s))
+        sols.sort(key=lambda t: -t[0])
+        sub = {0: [0], 1: [1, 0], 2: [2, 0], 3: [1, 2, 0], 4: [4, 0], 5: [4, 2, 0]}
+        i = 0
+        while time.time() - T0 < LIMIT - 2:
+            nb, m, s = sols[i % min(3, len(sols))]
+            opts = sub[m]
+            m2 = opts[(i // 3) % len(opts)]
+            nb2, s2 = go(m2, 8, 0.2, 0.1, s)
+            if nb2 > nb:
+                sols.append((nb2, m2, s2))
+                sols.sort(key=lambda t: -t[0])
+            i += 1
+    except Exception as e:
+        import traceback
+        q.put(("log", "ERR " + traceback.format_exc()[-1200:]))
+    q.put(("done", w))
+
+
+def save(pts):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"points": pts}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    save([[0, 0], [0, 1]])
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, q), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = [[0, 0], [0, 1]]
+    bmode = None
+    done = 0
+    while done < 2 and time.time() - T0 < 290:
+        try:
+            msg = q.get(timeout=1.0)
+        except Exception:
+            continue
+        if msg[0] == "done":
+            done += 1
+        elif msg[0] == "log":
+            print(msg[1], flush=True)
+        else:
+            pts = [[p // N, p % N] for p in msg[3]]
+            if len(pts) > len(best):
+                if valid(pts):
+                    best = pts
+                    bmode = msg[2]
+                    save(best)
+                else:
+                    print("INVALID from mode", msg[2], len(pts), flush=True)
+    print("FINAL", len(best), "mode", bmode, "valid", valid(best))
+    print(" ".join("%d,%d" % tuple(p) for p in sorted(best)))
+    sys.stdout.flush()
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 418331751067
+Program 1 finished. Exit status: ok. Run time: 278.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+w0 mode3 dur1 T0.30-0.20 best=132 final=132 iters=101 t=3
+w1 mode3 dur1 T0.30-0.20 best=128 final=128 iters=101 t=3
+w0 mode3 dur20 T0.50-0.12 best=152 final=148 iters=185537 t=23
+w1 mode2 dur20 T0.50-0.12 best=144 final=144 iters=183647 t=23
+w0 mode1 dur20 T0.50-0.12 best=148 final=148 iters=192019 t=43
+w1 mode4 dur20 T0.50-0.12 best=150 final=150 iters=179301 t=43
+w0 mode5 dur20 T0.50-0.12 best=152 final=152 iters=173870 t=63
+w1 mode0 dur20 T0.50-0.12 best=143 final=142 iters=169372 t=63
+w1 mode3 dur20 T0.40-0.10 best=152 final=152 iters=196418 t=83
+w0 mode5 dur30 T0.45-0.10 best=148 final=148 iters=264505 t=93
+w1 mode1 dur20 T0.40-0.10 best=146 final=146 iters=197031 t=104
+w0 mode3 dur30 T0.45-0.10 best=152 final=148 iters=263856 t=123
+w1 mode3 dur30 T0.45-0.10 best=152 final=152 iters=263452 t=134
+w0 mode3 dur30 T0.60-0.10 best=152 final=148 iters=245892 t=154
+w1 mode3 dur30 T0.60-0.10 best=152 final=152 iters=238588 t=164
+w0 mode5 dur30 T0.30-0.10 best=152 final=152 iters=254337 t=184
+w1 mode3 dur30 T0.30-0.10 best=152 final=148 iters=303588 t=194
+w0 mode3 dur30 T0.60-0.10 best=152 final=148 iters=254574 t=214
+w1 mode3 dur30 T0.45-0.10 best=152 final=152 iters=278230 t=224
+w0 mode5 dur18 T0.45-0.10 best=148 final=148 iters=152074 t=232
+w1 mode3 dur8 T0.60-0.10 best=148 final=148 iters=71789 t=232
+w0 mode1 dur8 T0.20-0.10 best=152 final=152 iters=70282 t=240
+w1 mode1 dur8 T0.20-0.10 best=152 final=152 iters=75285 t=240
+w0 mode4 dur8 T0.20-0.10 best=152 final=152 iters=82822 t=248
+w1 mode1 dur8 T0.20-0.10 best=152 final=152 iters=76086 t=249
+w0 mode1 dur8 T0.20-0.10 best=152 final=152 iters=72375 t=257
+w1 mode1 dur8 T0.20-0.10 best=152 final=152 iters=63813 t=257
+w0 mode2 dur8 T0.20-0.10 best=152 final=152 iters=64192 t=265
+w1 mode2 dur8 T0.20-0.10 best=152 final=152 iters=67212 t=265
+w0 mode2 dur8 T0.20-0.10 best=152 final=152 iters=74799 t=273
+w1 mode2 dur8 T0.20-0.10 best=152 final=152 iters=73470 t=273
+w0 mode2 dur8 T0.20-0.10 best=152 final=152 iters=41290 t=278
+w1 mode2 dur8 T0.20-0.10 best=152 final=152 iters=37547 t=278
+FINAL 152 mode 3 valid True
+0,11 0,22 0,26 0,73 0,77 0,88 1,26 1,34 1,65 1,73 2,32 2,37 2,62 2,67 3,12 3,14 3,85 3,87 5,3 5,48 5,51 5,96 6,4 6,15 6,84 6,95 7,0 7,19 7,80 7,99 8,17 8,36 8,63 8,82 9,7 9,92 10,38 10,61 11,23 11,43 11,56 11,76 12,28 12,43 12,56 12,71 15,9 15,90 20,5 20,94 22,4 22,5 22,94 22,95 24,12 24,87 25,0 25,99 34,5 34,94 35,2 35,97 37,7 37,92 40,10 40,89 41,1 41,98 43,2 43,97 44,1 44,98 46,8 46,91 47,8 47,91 52,8 52,91 53,8 53,91 55,1 55,98 56,2 56,97 58,1 58,98 59,10 59,89 62,7 62,92 64,2 64,97 65,5 65,94 74,0 74,99 75,12 75,87 77,4 77,5 77,94 77,95 79,5 79,94 84,9 84,90 87,28 87,43 87,56 87,71 88,23 88,43 88,56 88,76 89,38 89,61 90,7 90,92 91,17 91,36 91,63 91,82 92,0 92,19 92,80 92,99 93,4 93,15 93,84 93,95 94,3 94,48 94,51 94,96 96,12 96,14 96,85 96,87 97,32 97,37 97,62 97,67 98,26 98,34 98,65 98,73 99,11 99,22 99,26 99,73 99,77 99,88
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 418331751067

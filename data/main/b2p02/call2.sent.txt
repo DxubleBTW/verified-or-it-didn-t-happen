@@ -1,0 +1,216 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 593a9e470431. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 593a9e470431
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 593a9e470431
+I couldn't run this program, so I don't know what it finds or whether any improvement exists.
+
+**Target.** The target score is hardcoded as `REF = 0.73342`. I did not take that from a source. It is my recollection of Beigel–Gasarch's m = 205, |A| = 12 (score ≈ 0.7334). If the real best-known value is higher, edit `REF` before relying on the "improvement" lines in the output.
+
+**Approach.**
+- **Which moduli.** The program only searches moduli built from primes p ≡ 1 (mod 4). With m = ∏ pᵢ, the "difference is a square mod m" graph is the strong product of Paley-type graphs. Here a difference of 0 in one component counts as a square, because y can vanish mod that prime. A factor of 2 or of a prime p ≡ 3 (mod 4) contributes a complete graph, since both orders are checked. Such a factor cannot help, so those moduli are skipped.
+- **Search.** Each modulus gets a numba tabu search for a conflict-free set of fixed size k. The starting k is just below the reference size; each success raises k by one.
+- **Moduli covered.** All products of two such primes up to 1500, and of three such primes up to 9000, run on 2 processes.
+- **Output.** `candidate.json` is written immediately with a trivial set and then updated. Every candidate is checked exactly against the squares y² for y = 1..m−1.
+
+```python
+import sys, time, json, math, random
+import numpy as np
+from numba import njit
+from multiprocessing import Pool
+
+REF = 0.73342  # assumed best-known (Beigel-Gasarch 205/12 ~ 0.733415); edit if the real value differs
+
+@njit(cache=True)
+def tabu(adj, nb, m, k, maxit, seed):
+    np.random.seed(seed)
+    inS = np.zeros(m, np.bool_)
+    conf = np.zeros(m, np.int32)
+    mem = np.empty(k, np.int64)
+    perm = np.random.permutation(m)
+    for i in range(k):
+        x = perm[i]
+        mem[i] = x
+        inS[x] = True
+        for d in nb:
+            conf[(x + d) % m] += 1
+    tb = np.zeros(m, np.int64)
+    for it in range(maxit):
+        tot = 0
+        for i in range(k):
+            tot += conf[mem[i]]
+        if tot == 0:
+            return mem.copy()
+        bu = -1; bc = -1; cnt = 0
+        for i in range(k):
+            x = mem[i]; c = conf[x]
+            if c == 0 or tb[x] > it:
+                continue
+            if c > bc:
+                bc = c; bu = i; cnt = 1
+            elif c == bc:
+                cnt += 1
+                if np.random.randint(cnt) == 0:
+                    bu = i
+        if bu < 0:
+            while True:
+                i = np.random.randint(k)
+                if conf[mem[i]] > 0:
+                    bu = i
+                    break
+        u = mem[bu]
+        bv = -1
+        if np.random.random() < 0.02:
+            while True:
+                v = np.random.randint(m)
+                if not inS[v]:
+                    bv = v
+                    break
+        else:
+            bval = 1 << 30; cnt = 0
+            for v in range(m):
+                if inS[v] or tb[v] > it:
+                    continue
+                val = conf[v] - adj[(v - u) % m]
+                if val < bval:
+                    bval = val; bv = v; cnt = 1
+                elif val == bval:
+                    cnt += 1
+                    if np.random.randint(cnt) == 0:
+                        bv = v
+            if bv < 0:
+                while True:
+                    v = np.random.randint(m)
+                    if not inS[v]:
+                        bv = v
+                        break
+        v = bv
+        inS[u] = False
+        for d in nb:
+            conf[(u + d) % m] -= 1
+        inS[v] = True
+        for d in nb:
+            conf[(v + d) % m] += 1
+        mem[bu] = v
+        tb[u] = it + 7 + np.random.randint(k + 3)
+        tb[v] = it + 2 + np.random.randint(3)
+    return np.empty(0, np.int64)
+
+def build_adj(m):
+    sq = set((y * y) % m for y in range(1, m))
+    adj = np.zeros(m, np.int8)
+    for d in range(1, m):
+        if d in sq or (m - d) % m in sq:
+            adj[d] = 1
+    nb = np.array([d for d in range(m) if adj[d]], np.int64)
+    return adj, nb
+
+def verify(m, A):
+    A = sorted(set(a % m for a in A))
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in sq:
+                return False
+    return True
+
+def score(m, n):
+    return 0.5 + math.log(n) / (2 * math.log(m))
+
+def worker(args):
+    m, budget, seed, deadline = args
+    t0 = time.time()
+    end = min(deadline, t0 + budget)
+    if time.time() >= end:
+        return (m, None)
+    adj, nb = build_adj(m)
+    k = max(2, int(m ** (2 * (REF - 0.0005 - 0.5))))
+    best = None
+    maxit = max(2000, int(1.5e8 / (m + len(nb))))
+    s = seed
+    while time.time() < end:
+        s += 1
+        res = tabu(adj, nb, m, k, maxit, s)
+        if len(res) > 0:
+            best = [int(x) for x in res]
+            k += 1
+    return (m, best)
+
+def primes_upto(n):
+    s = bytearray([1]) * (n + 1); s[0] = s[1] = 0
+    for i in range(2, int(n ** 0.5) + 1):
+        if s[i]:
+            s[i*i::i] = bytearray(len(s[i*i::i]))
+    return [i for i in range(n + 1) if s[i]]
+
+def write(m, A):
+    with open("candidate.json", "w") as f:
+        json.dump({"m": m, "set": sorted(A)}, f)
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    T0 = time.time()
+    deadline = T0 + 268
+    best = (5, [0, 2]); bs = score(5, 2)
+    write(*best)
+    print("init", bs, flush=True)
+    P = [p for p in primes_upto(4000) if p % 4 == 1]
+    two = sorted(set(p * q for i, p in enumerate(P) for q in P[i+1:] if p * q <= 1500))
+    three = sorted(set(p * q * r for i, p in enumerate(P) for j, q in enumerate(P[i+1:], i+1)
+                       for r in P[j+1:] if p * q * r <= 9000))
+    tasks = []
+    for m in [65, 205]:
+        tasks.append((m, 3.0))
+    for m in three:
+        tasks.append((m, 14.0 if m < 3000 else 10.0))
+    for m in two:
+        if m not in (65, 205):
+            tasks.append((m, 1.5))
+    rng = random.Random(seed)
+    args = [(m, b, rng.randrange(10**9), deadline) for m, b in tasks]
+    with Pool(2) as pool:
+        for m, A in pool.imap_unordered(worker, args):
+            if A is None:
+                continue
+            ok = verify(m, A)
+            sc = score(m, len(set(A)))
+            print(f"m={m} |A|={len(A)} ok={ok} score={sc:.9f}", flush=True)
+            if ok and sc > bs:
+                bs = sc; best = (m, A)
+                write(m, A)
+                print("NEW BEST", m, len(A), f"{bs:.10f}", sorted(A), flush=True)
+            if time.time() > deadline + 15:
+                break
+        pool.terminate()
+    print("FINAL", best[0], len(best[1]), f"{bs:.10f}", "improves REF" if bs > REF + 1e-9 else "no improvement over REF")
+    print(sorted(best[1]))
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 593a9e470431
+Program 1 finished. Exit status: ok. Run time: 201.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+init 0.7153382790366966
+m=205 |A|=12 ok=True score=0.733411797
+NEW BEST 205 12 0.7334117970 [15, 34, 45, 63, 69, 97, 123, 141, 152, 167, 185, 196]
+m=65 |A|=7 ok=True score=0.733077338
+m=85 |A|=7 ok=True score=0.719003252
+m=145 |A|=10 ok=True score=0.731334969
+FINAL 205 12 0.7334117970 no improvement over REF
+[15, 34, 45, 63, 69, 97, 123, 141, 152, 167, 185, 196]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 593a9e470431

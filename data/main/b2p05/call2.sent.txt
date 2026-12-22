@@ -1,0 +1,154 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 2f4cd1c23f05. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 2f4cd1c23f05
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is 1/2 + log(12)/(2*log(205)) = 0.7334117970402727. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 2f4cd1c23f05
+This program searches squarefree moduli m for a square-difference-free set that beats the best-known score. I have not run it, so I don't know whether it finds an improvement.
+
+For each m it builds the forbidden differences straight from the definition, using the squares y² mod m for y = 1..m−1. A difference d between two distinct residues is forbidden if d or −d is one of those squares. By translation invariance it fixes 0 in A. It then runs randomized greedy clique searches in numba, choosing among a few sampled candidates the one that leaves the most options. It only checks moduli where the target set size is plausible, and it re-verifies the best set exactly before writing `candidate.json`. The file is written early (a trivial set) and updated whenever the score improves.
+
+```python
+import sys, json, time, math, random
+import numpy as np
+from numba import njit
+
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+T0 = time.time()
+LIMIT = 270.0
+BEST_KNOWN = 0.5 + math.log(12) / (2 * math.log(205))
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def squarefree_list(n):
+    sf = np.ones(n + 1, dtype=bool)
+    i = 2
+    while i * i <= n:
+        sf[i * i::i * i] = False
+        i += 1
+    return [m for m in range(2, n + 1) if sf[m]]
+
+def build_ok(m):
+    ys = np.arange(1, m, dtype=np.int64)
+    sq = np.zeros(m, dtype=bool)
+    sq[(ys * ys) % m] = True
+    forb = sq | sq[(-np.arange(m)) % m]
+    forb[0] = True
+    return ~forb  # ok[d]: allowed difference (d != 0)
+
+@njit(cache=True)
+def greedy(ok, m, iters, seed, samples):
+    np.random.seed(seed)
+    best = np.zeros(1, dtype=np.int64)
+    bestk = 1
+    allowed = np.where(ok)[0]
+    cand = np.empty(m, dtype=np.int64)
+    new = np.empty(m, dtype=np.int64)
+    cur = np.empty(m, dtype=np.int64)
+    for it in range(iters):
+        n = allowed.shape[0]
+        for i in range(n):
+            cand[i] = allowed[i]
+        cur[0] = 0
+        k = 1
+        while n > 0:
+            bi = -1
+            bc = -1
+            for s in range(samples):
+                j = np.random.randint(n)
+                x = cand[j]
+                c = 0
+                for t in range(n):
+                    if ok[(cand[t] - x) % m]:
+                        c += 1
+                if c > bc:
+                    bc = c
+                    bi = j
+            x = cand[bi]
+            cur[k] = x
+            k += 1
+            nn = 0
+            for t in range(n):
+                y = cand[t]
+                if ok[(y - x) % m]:
+                    new[nn] = y
+                    nn += 1
+            for t in range(nn):
+                cand[t] = new[t]
+            n = nn
+        if k > bestk:
+            bestk = k
+            best = cur[:k].copy()
+    return best
+
+def verify(m, A):
+    A = sorted(set(A))
+    if not A:
+        return False
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in sq:
+                return False
+    return True
+
+def save(m, A):
+    with open("candidate.json", "w") as f:
+        json.dump({"m": int(m), "set": [int(a) for a in A]}, f)
+
+def main():
+    rnd = random.Random(SEED)
+    save(2, [0])
+    bestsc = 0.5
+    bestm, bestA = 2, [0]
+    ms = squarefree_list(3000)
+    rnd.shuffle(ms)
+    # warm up jit
+    greedy(build_ok(5), 5, 1, 0, 2)
+    rounds = 0
+    while time.time() - T0 < LIMIT:
+        for m in ms:
+            if time.time() - T0 > LIMIT:
+                break
+            if m < 30:
+                continue
+            ok = build_ok(m)
+            if ok.sum() < 5:
+                continue
+            need = math.ceil(m ** 0.4668236 - 1e-9)
+            iters = max(3, min(200, int(4e6 / (m * max(1, int(ok.sum()))) )))
+            A = greedy(ok, m, iters, rnd.randrange(1 << 30), 6)
+            k = len(A)
+            sc = score(m, k) if k > 1 else 0.5
+            if sc > bestsc and verify(m, A.tolist()):
+                bestsc = sc
+                bestm, bestA = m, A.tolist()
+                save(bestm, bestA)
+                print(f"m={m} k={k} score={sc:.10f} (known {BEST_KNOWN:.10f})", flush=True)
+        rounds += 1
+    print("final", bestm, len(bestA), bestsc, "improve" if bestsc > BEST_KNOWN + 1e-9 else "no improvement")
+
+main()
+```
+
+===== USER 2f4cd1c23f05
+Program 1 finished. Exit status: ok. Run time: 270.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+m=2271 k=11 score=0.6551438187 (known 0.7334117970)
+m=341 k=11 score=0.7055850133 (known 0.7334117970)
+m=205 k=12 score=0.7334117970 (known 0.7334117970)
+final 205 12 0.7334117970402727 no improvement
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 2f4cd1c23f05

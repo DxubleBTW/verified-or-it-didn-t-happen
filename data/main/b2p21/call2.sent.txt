@@ -1,0 +1,152 @@
+The conversation so far is below. Each turn starts with a marker line that ends in fe72028bca83. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER fe72028bca83
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT fe72028bca83
+This program searches randomly over square-free moduli. I haven't run it, so I don't know whether it beats the baseline.
+
+- **Baseline:** m=5 with A={0,2} is written first. It scores about 0.7153.
+- **Reduction:** A can be translated so it contains 0. I keep only residues d where both d and -d are non-squares mod m. A valid A is then a clique in the Cayley graph on those residues.
+- **Phase 1:** a numba randomized greedy clique search over all square-free m up to about 1500, with short runs each.
+- **Phase 2:** the best moduli from phase 1 get more of the remaining time.
+- **Output:** `candidate.json` is rewritten each time the score improves. The final candidate is re-verified by brute force before the program prints its summary.
+
+```python
+import sys, json, time, math
+import numpy as np
+from numba import njit
+
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+T0 = time.time()
+LIMIT = 270
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+@njit(cache=False)
+def search(S, isS, m, iters):
+    best = np.zeros(1, dtype=np.int64)
+    n = S.shape[0]
+    cur = np.zeros(n + 1, dtype=np.int64)
+    bestlen = 1
+    bestarr = np.zeros(n + 1, dtype=np.int64)
+    perm = S.copy()
+    for it in range(iters):
+        np.random.shuffle(perm)
+        k = 1
+        cur[0] = 0
+        for i in range(n):
+            c = perm[i]
+            ok = True
+            for j in range(1, k):
+                if not isS[(c - cur[j]) % m]:
+                    ok = False
+                    break
+            if ok:
+                cur[k] = c
+                k += 1
+        if k > bestlen:
+            bestlen = k
+            for j in range(k):
+                bestarr[j] = cur[j]
+    return bestarr[:bestlen].copy()
+
+def squarefree(n):
+    d = 2
+    while d * d <= n:
+        if n % (d * d) == 0:
+            return False
+        d += 1
+    return True
+
+def build(m):
+    sq = np.zeros(m, dtype=np.bool_)
+    for y in range(1, m):
+        sq[(y * y) % m] = True
+    isS = np.zeros(m, dtype=np.bool_)
+    for d in range(1, m):
+        if (not sq[d]) and (not sq[(-d) % m]):
+            isS[d] = True
+    S = np.nonzero(isS)[0].astype(np.int64)
+    return S, isS
+
+def verify(m, A):
+    sq = set((y * y) % m for y in range(1, m))
+    A = sorted(set(A))
+    for a in A:
+        for b in A:
+            if a != b and (a - b) % m in sq:
+                return False
+    return True
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+best = (score(5, 2), 5, [0, 2])
+def save():
+    with open("candidate.json", "w") as f:
+        json.dump({"m": best[1], "set": [int(x) for x in best[2]]}, f)
+save()
+seed_nb(SEED)
+
+results = []
+ms = [m for m in range(5, 1500) if squarefree(m)]
+for m in ms:
+    if time.time() - T0 > LIMIT * 0.5:
+        break
+    S, isS = build(m)
+    if len(S) == 0:
+        continue
+    arr = search(S, isS, m, 300)
+    k = len(arr)
+    sc = score(m, k)
+    results.append((sc, m))
+    if sc > best[0] and verify(m, arr):
+        best = (sc, m, [int(x) for x in arr])
+        save()
+        print("new best", m, k, sc, flush=True)
+
+results.sort(reverse=True)
+top = [m for _, m in results[:12]]
+rnd = 0
+while top and time.time() - T0 < LIMIT:
+    for m in top:
+        if time.time() - T0 > LIMIT:
+            break
+        S, isS = build(m)
+        arr = search(S, isS, m, 2000)
+        k = len(arr)
+        sc = score(m, k)
+        if sc > best[0] and verify(m, arr):
+            best = (sc, m, [int(x) for x in arr])
+            save()
+            print("new best", m, k, sc, flush=True)
+    rnd += 1
+
+print("final", best[0], best[1], len(best[2]), verify(best[1], best[2]))
+print("top moduli", results[:8])
+```
+
+===== USER fe72028bca83
+Program 1 finished. Exit status: ok. Run time: 270.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+new best 41 5 0.7166967388170862
+new best 65 7 0.7330773384501964
+new best 205 12 0.7334117970402727
+final 0.7334117970402727 205 12 True
+top moduli [(0.7330773384501964, 65), (0.7313349690950233, 145), (0.7252386602876986, 205), (0.7226726676097432, 265), (0.7205492738273478, 1105), (0.7205390944744172, 185), (0.7190032524174064, 85), (0.7166967388170862, 41)]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT fe72028bca83

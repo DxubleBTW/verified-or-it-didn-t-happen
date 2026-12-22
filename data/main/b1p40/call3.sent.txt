@@ -1,0 +1,797 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 58e529d59805. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 58e529d59805
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 58e529d59805
+This program runs a ruin-and-recreate local search over subsets of the grid.
+
+**Validity test.** A set is valid exactly when, from every point in it, the distances to all the other points are distinct. The program keeps an exact conflict count for every grid cell, updated incrementally. A new point adds:
+- the perpendicular bisectors between it and each existing point, which block future apexes;
+- the circles centred on each end of each new pair, which block future equal legs.
+
+**Search.** It removes a few points, or a nearby cluster of points, then refills greedily. It keeps the change if the set is no smaller, and occasionally accepts a smaller set.
+
+**Symmetry.** Each of the two processes first tries several symmetry classes: none, half-turn, axis mirror, two-axis mirrors, diagonal mirror and two-diagonal mirrors. It then spends the remaining time on the best one. The candidate is re-verified with exact integer arithmetic before it is written.
+
+```python
+import sys, os, time, json
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+M = N * N
+
+def circle_tables():
+    md = 2 * 99 * 99
+    lists = [[] for _ in range(md + 1)]
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            lists[dx*dx + dy*dy].append((dx, dy))
+    start = np.zeros(md + 2, np.int64)
+    for i in range(md + 1):
+        start[i+1] = start[i] + len(lists[i])
+    off = np.array([o for l in lists for o in l], np.int64)
+    return start, off
+
+@njit
+def circle(block, c, d2, delta, start, off):
+    cx = c // N
+    cy = c % N
+    for i in range(start[d2], start[d2+1]):
+        x = cx + off[i, 0]
+        y = cy + off[i, 1]
+        if 0 <= x < N and 0 <= y < N:
+            block[x*N+y] += delta
+
+@njit
+def pair(block, p, q, delta, start, off):
+    px = p // N
+    py = p % N
+    qx = q // N
+    qy = q % N
+    dx = px - qx
+    dy = py - qy
+    d2 = dx*dx + dy*dy
+    circle(block, p, d2, delta, start, off)
+    circle(block, q, d2, delta, start, off)
+    C = px*px + py*py - qx*qx - qy*qy
+    if abs(dy) >= abs(dx):
+        den = 2*dy
+        for x in range(N):
+            num = C - 2*dx*x
+            if num % den == 0:
+                y = num // den
+                if 0 <= y < N:
+                    block[x*N+y] += delta
+    else:
+        den = 2*dx
+        for y in range(N):
+            num = C - 2*dy*y
+            if num % den == 0:
+                x = num // den
+                if 0 <= x < N:
+                    block[x*N+y] += delta
+
+@njit
+def add_orbit(r, block, pts, k, orb, orbn, start, off):
+    # returns new k, or -1 if not addable
+    k0 = k[0]
+    for j in range(orbn[r]):
+        p = orb[r, j]
+        if block[p] != 0:
+            while k[0] > k0:
+                pop_point(pts[k[0]-1], block, pts, k, start, off)
+            return False
+        for i in range(k[0]):
+            pair(block, p, pts[i], 1, start, off)
+        pts[k[0]] = p
+        k[0] += 1
+    return True
+
+@njit
+def pop_point(p, block, pts, k, start, off):
+    n = k[0]
+    for i in range(n-1, -1, -1):
+        if pts[i] == p:
+            pts[i] = pts[n-1]
+            break
+    k[0] = n - 1
+    for i in range(n-1):
+        pair(block, p, pts[i], -1, start, off)
+
+@njit
+def remove_orbit(r, block, pts, k, orb, orbn, start, off):
+    for j in range(orbn[r]):
+        pop_point(orb[r, j], block, pts, k, start, off)
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+@njit
+def search(iters, reps, block, pts, k, chosen, nc, inC, orb, orbn, start, off, weight, bias, pdown):
+    nr = reps.shape[0]
+    free = np.empty(nr, np.int64)
+    removed = np.empty(M, np.int64)
+    added = np.empty(M, np.int64)
+    for it in range(iters):
+        old = nc[0]
+        nrem = 0
+        u = np.random.random()
+        want = 0
+        if old > 0:
+            v = np.random.random()
+            if v < 0.45:
+                want = 1
+            elif v < 0.75:
+                want = 2
+            elif v < 0.88:
+                want = 3
+            else:
+                want = 4 + np.random.randint(5)
+            want = min(want, old)
+        if u < 0.25 and old > 0:
+            # spatial cluster removal
+            c = chosen[np.random.randint(old)]
+            cx = c // N
+            cy = c % N
+            rad = 4 + np.random.randint(14)
+            i = 0
+            while i < nc[0] and nrem < 10:
+                r = chosen[i]
+                if abs(r//N - cx) <= rad and abs(r % N - cy) <= rad:
+                    remove_orbit(r, block, pts, k, orb, orbn, start, off)
+                    inC[r] = False
+                    removed[nrem] = r
+                    nrem += 1
+                    nc[0] -= 1
+                    chosen[i] = chosen[nc[0]]
+                else:
+                    i += 1
+        else:
+            for t in range(want):
+                i = np.random.randint(nc[0])
+                r = chosen[i]
+                remove_orbit(r, block, pts, k, orb, orbn, start, off)
+                inC[r] = False
+                removed[nrem] = r
+                nrem += 1
+                nc[0] -= 1
+                chosen[i] = chosen[nc[0]]
+        nf = 0
+        for i in range(nr):
+            r = reps[i]
+            if block[r] == 0 and not inC[r]:
+                free[nf] = r
+                nf += 1
+        nadd = 0
+        while nf > 0:
+            i = np.random.randint(nf)
+            if np.random.random() < bias:
+                for t in range(3):
+                    j = np.random.randint(nf)
+                    if weight[free[j]] > weight[free[i]]:
+                        i = j
+            r = free[i]
+            ok = False
+            fresh = True
+            # postpone just-removed points
+            for t in range(nrem):
+                if removed[t] == r and nf > 1 and np.random.random() < 0.8:
+                    fresh = False
+            if not fresh:
+                continue
+            ok = add_orbit(r, block, pts, k, orb, orbn, start, off)
+            if ok:
+                chosen[nc[0]] = r
+                nc[0] += 1
+                inC[r] = True
+                added[nadd] = r
+                nadd += 1
+            nf -= 1
+            free[i] = free[nf]
+            if ok:
+                m = 0
+                for t in range(nf):
+                    if block[free[t]] == 0:
+                        free[m] = free[t]
+                        m += 1
+                nf = m
+        if nc[0] < old and np.random.random() > pdown:
+            for t in range(nadd):
+                r = added[t]
+                remove_orbit(r, block, pts, k, orb, orbn, start, off)
+                inC[r] = False
+                for i in range(nc[0]):
+                    if chosen[i] == r:
+                        nc[0] -= 1
+                        chosen[i] = chosen[nc[0]]
+                        break
+            for t in range(nrem):
+                r = removed[t]
+                add_orbit(r, block, pts, k, orb, orbn, start, off)
+                chosen[nc[0]] = r
+                nc[0] += 1
+                inC[r] = True
+        elif nc[0] > old:
+            return it + 1
+    return iters
+
+def valid(P):
+    for a in P:
+        d = [(a[0]-b[0])**2 + (a[1]-b[1])**2 for b in P if b != a]
+        if len(d) != len(set(d)):
+            return False
+    return True
+
+TYPES = ["none", "rot2", "mirror", "axes", "diag", "diags"]
+
+def transforms(t):
+    I = lambda x, y: (x, y)
+    R = lambda x, y: (99-x, 99-y)
+    return {"none": [I], "rot2": [I, R], "mirror": [I, lambda x, y: (99-x, y)],
+            "axes": [I, lambda x, y: (99-x, y), lambda x, y: (x, 99-y), R],
+            "diag": [I, lambda x, y: (y, x)],
+            "diags": [I, lambda x, y: (y, x), lambda x, y: (99-y, 99-x), R]}[t]
+
+class State:
+    def __init__(self, t, start, off):
+        self.start, self.off = start, off
+        self.orb = np.zeros((M, 4), np.int64)
+        self.orbn = np.zeros(M, np.int64)
+        reps = []
+        seen = set()
+        g = transforms(t)
+        for x in range(N):
+            for y in range(N):
+                if (x, y) in seen:
+                    continue
+                o = sorted(set(f(x, y) for f in g))
+                seen.update(o)
+                if len(o) != len(g) or not valid(o):
+                    if not (t == "diag" and len(o) == 1):
+                        continue
+                r = x*N+y
+                reps.append(r)
+                self.orbn[r] = len(o)
+                for j, (a, b) in enumerate(o):
+                    self.orb[r, j] = a*N+b
+        self.reps = np.array(reps, np.int64)
+        self.block = np.zeros(M, np.int32)
+        self.pts = np.zeros(M, np.int64)
+        self.k = np.zeros(1, np.int64)
+        self.chosen = np.zeros(M, np.int64)
+        self.nc = np.zeros(1, np.int64)
+        self.inC = np.zeros(M, np.bool_)
+        self.best = 0
+        self.bestc = []
+
+    def load(self, c):
+        self.block[:] = 0
+        self.inC[:] = False
+        self.k[0] = 0
+        self.nc[0] = 0
+        for r in c:
+            if add_orbit(r, self.block, self.pts, self.k, self.orb, self.orbn, self.start, self.off):
+                self.chosen[self.nc[0]] = r
+                self.nc[0] += 1
+                self.inC[r] = True
+
+def worker(wid, seed, t0, gbest, lock):
+    rng = np.random.default_rng([seed, wid])
+    seed_rng(int(rng.integers(2**31)))
+    start, off = circle_tables()
+    c = np.arange(N) - 49.5
+    rad = (c[:, None]**2 + c[None, :]**2).ravel()
+    edge = np.maximum(np.abs(c[:, None]), np.abs(c[None, :])).ravel()
+
+    def run(st, until, bias, weight, pdown):
+        last = time.time()
+        while time.time() < until:
+            search(100, st.reps, st.block, st.pts, st.k, st.chosen, st.nc, st.inC,
+                   st.orb, st.orbn, st.start, st.off, weight, bias, pdown)
+            size = int(st.k[0])
+            if size > st.best:
+                st.best = size
+                st.bestc = st.chosen[:st.nc[0]].copy()
+                last = time.time()
+                if size > gbest.value:
+                    P = [(int(p)//N, int(p) % N) for p in st.pts[:size]]
+                    with lock:
+                        if size > gbest.value and valid(P):
+                            with open("candidate.tmp", "w") as f:
+                                json.dump({"points": P}, f)
+                            os.replace("candidate.tmp", "candidate.json")
+                            gbest.value = size
+            elif size == st.best:
+                st.bestc = st.chosen[:st.nc[0]].copy()
+            if time.time() - last > 25:
+                st.load(st.bestc)
+                last = time.time()
+
+    order = TYPES[wid::2] + TYPES[1-wid::2]
+    states = {}
+    order = TYPES[wid::2]  # three types per worker
+    for i, t in enumerate(order):
+        st = State(t, start, off)
+        states[t] = st
+        run(st, t0 + 20 + 30*(i+1), 0.5, rad, 0.01)
+        print(f"w{wid} {t} best {st.best} at {time.time()-t0:.0f}s", flush=True)
+    ranked = sorted(states, key=lambda t: -states[t].best)
+    # intensify with varied parameters
+    seg = 0
+    while time.time() < t0 + 285:
+        t = ranked[0] if seg % 4 != 3 else ranked[1]
+        st = states[t]
+        st.load(st.bestc)
+        bias = float(rng.choice([0.0, 0.3, 0.7, 1.0]))
+        weight = [rad, edge][int(rng.integers(2))]
+        pdown = float(rng.choice([0.002, 0.01, 0.03]))
+        run(st, min(time.time() + 40, t0 + 285), bias, weight, pdown)
+        print(f"w{wid} {t} bias {bias} pdown {pdown} best {st.best} global {gbest.value}", flush=True)
+        seg += 1
+
+if __name__ == "__main__":
+    t0 = time.time()
+    seed = int(sys.argv[1])
+    gbest = mp.Value('i', 0)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(i, seed, t0, gbest, lock)) for i in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, t0 + 293 - time.time()))
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    print("FINAL", gbest.value)
+```
+
+===== USER 58e529d59805
+Program 1 finished. Exit status: ok. Run time: 285.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+w1 rot2 best 142 at 50s
+w0 none best 142 at 50s
+w0 mirror best 140 at 80s
+w1 axes best 148 at 80s
+w0 diag best 144 at 110s
+w1 diags best 148 at 110s
+w0 diag bias 1.0 pdown 0.03 best 148 global 148
+w1 axes bias 1.0 pdown 0.002 best 148 global 148
+w0 diag bias 0.3 pdown 0.002 best 148 global 148
+w1 axes bias 0.0 pdown 0.03 best 148 global 148
+w0 diag bias 0.7 pdown 0.002 best 150 global 152
+w1 axes bias 1.0 pdown 0.01 best 152 global 152
+w0 none bias 0.7 pdown 0.03 best 144 global 152
+w1 diags bias 0.3 pdown 0.01 best 148 global 152
+w0 diag bias 1.0 pdown 0.01 best 150 global 152
+w1 axes bias 0.0 pdown 0.01 best 152 global 152
+FINAL 152
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 58e529d59805
+The second program keeps the same ruin-and-recreate idea, which reached 152, and changes where the time goes.
+
+- **Faster bisector updates.** It steps only through the lattice points on each perpendicular bisector, instead of testing all 100 columns.
+- **Cheap rejection.** A rejected move is undone by restoring a saved copy of the state, not by removing points one at a time.
+- **Focus on the best symmetries.** Most of the time goes to the two-axis and two-diagonal mirror classes, which did well, with several independent restarts of each.
+- **Symmetry-breaking finish.** In the last stage, the best symmetric sets are searched again with weaker or no symmetry, to look for extra points.
+
+```python
+import sys, os, time, json
+from math import gcd
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+M = N * N
+
+def tables():
+    md = 2 * 99 * 99
+    lists = [[] for _ in range(md + 1)]
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            lists[dx*dx + dy*dy].append((dx, dy))
+    start = np.zeros(md + 2, np.int64)
+    for i in range(md + 1):
+        start[i+1] = start[i] + len(lists[i])
+    off = np.array([o for l in lists for o in l], np.int64)
+    line = np.zeros((199, 199, 3), np.int64)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            if dx == 0 and dy == 0:
+                continue
+            g = gcd(dx, dy)
+            a, b = dx//g, dy//g
+            inv = pow(a, -1, abs(b)) if abs(b) > 1 else 0
+            line[dx+99, dy+99] = (a, b, inv)
+    return start, off, line
+
+@njit
+def circle(block, c, d2, delta, start, off):
+    cx = c // N
+    cy = c % N
+    for i in range(start[d2], start[d2+1]):
+        x = cx + off[i, 0]
+        y = cy + off[i, 1]
+        if 0 <= x < N and 0 <= y < N:
+            block[x*N+y] += delta
+
+@njit
+def pair(block, p, q, delta, start, off, line):
+    px = p // N
+    py = p % N
+    qx = q // N
+    qy = q % N
+    dx = px - qx
+    dy = py - qy
+    d2 = dx*dx + dy*dy
+    circle(block, p, d2, delta, start, off)
+    circle(block, q, d2, delta, start, off)
+    a = line[dx+99, dy+99, 0]
+    b = line[dx+99, dy+99, 1]
+    T = a*(px+qx) + b*(py+qy)
+    if T & 1:
+        return
+    h = T // 2
+    if b == 0:
+        x = h * a
+        if 0 <= x < N:
+            for y in range(N):
+                block[x*N+y] += delta
+        return
+    m = abs(b)
+    x = (h * line[dx+99, dy+99, 2]) % m
+    y = (h - a*x) // b
+    sy = -a if b > 0 else a
+    while x < N:
+        if 0 <= y < N:
+            block[x*N+y] += delta
+        x += m
+        y += sy
+
+@njit
+def add_orbit(r, block, pts, k, orb, orbn, start, off, line):
+    k0 = k[0]
+    for j in range(orbn[r]):
+        p = orb[r, j]
+        if block[p] != 0:
+            # roll back the partial orbit
+            while k[0] > k0:
+                k[0] -= 1
+                q = pts[k[0]]
+                for i in range(k[0]):
+                    pair(block, q, pts[i], -1, start, off, line)
+            return False
+        for i in range(k[0]):
+            pair(block, p, pts[i], 1, start, off, line)
+        pts[k[0]] = p
+        k[0] += 1
+    return True
+
+@njit
+def remove_orbit(r, block, pts, k, orb, orbn, start, off, line):
+    for j in range(orbn[r]):
+        p = orb[r, j]
+        n = k[0]
+        for i in range(n):
+            if pts[i] == p:
+                pts[i] = pts[n-1]
+                break
+        k[0] = n - 1
+        for i in range(n-1):
+            pair(block, p, pts[i], -1, start, off, line)
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+@njit
+def search(iters, reps, block, pts, k, chosen, nc, inC, orb, orbn, start, off, line, weight, bias, pdown):
+    nr = reps.shape[0]
+    free = np.empty(nr, np.int64)
+    removed = np.empty(16, np.int64)
+    sblock = block.copy()
+    spts = pts.copy()
+    schosen = chosen.copy()
+    sinC = inC.copy()
+    for it in range(iters):
+        old = k[0]
+        oldnc = nc[0]
+        sblock[:] = block
+        spts[:] = pts
+        schosen[:] = chosen
+        sinC[:] = inC
+        nrem = 0
+        want = 0
+        if oldnc > 0:
+            v = np.random.random()
+            if v < 0.45:
+                want = 1
+            elif v < 0.75:
+                want = 2
+            elif v < 0.88:
+                want = 3
+            else:
+                want = 4 + np.random.randint(5)
+            want = min(want, oldnc)
+        if np.random.random() < 0.3 and oldnc > 0:
+            c = chosen[np.random.randint(oldnc)]
+            cx = c // N
+            cy = c % N
+            rad = 4 + np.random.randint(16)
+            i = 0
+            while i < nc[0] and nrem < 8:
+                r = chosen[i]
+                if abs(r//N - cx) <= rad and abs(r % N - cy) <= rad:
+                    remove_orbit(r, block, pts, k, orb, orbn, start, off, line)
+                    inC[r] = False
+                    removed[nrem] = r
+                    nrem += 1
+                    nc[0] -= 1
+                    chosen[i] = chosen[nc[0]]
+                else:
+                    i += 1
+        else:
+            for t in range(want):
+                i = np.random.randint(nc[0])
+                r = chosen[i]
+                remove_orbit(r, block, pts, k, orb, orbn, start, off, line)
+                inC[r] = False
+                removed[nrem] = r
+                nrem += 1
+                nc[0] -= 1
+                chosen[i] = chosen[nc[0]]
+        nf = 0
+        for i in range(nr):
+            r = reps[i]
+            if block[r] == 0 and not inC[r]:
+                free[nf] = r
+                nf += 1
+        # hold back the removed points until the others have had a chance
+        held = True
+        while nf > 0:
+            i = np.random.randint(nf)
+            if np.random.random() < bias:
+                for t in range(3):
+                    j = np.random.randint(nf)
+                    if weight[free[j]] > weight[free[i]]:
+                        i = j
+            r = free[i]
+            if held and nf > nrem:
+                skip = False
+                for t in range(nrem):
+                    if removed[t] == r:
+                        skip = True
+                if skip and np.random.random() < 0.9:
+                    continue
+            ok = add_orbit(r, block, pts, k, orb, orbn, start, off, line)
+            nf -= 1
+            free[i] = free[nf]
+            if ok:
+                chosen[nc[0]] = r
+                nc[0] += 1
+                inC[r] = True
+                m = 0
+                for t in range(nf):
+                    if block[free[t]] == 0:
+                        free[m] = free[t]
+                        m += 1
+                nf = m
+        if k[0] < old and np.random.random() > pdown:
+            block[:] = sblock
+            pts[:] = spts
+            chosen[:] = schosen
+            inC[:] = sinC
+            k[0] = old
+            nc[0] = oldnc
+        elif k[0] > old:
+            return it + 1
+    return iters
+
+def valid(P):
+    for a in P:
+        d = [(a[0]-b[0])**2 + (a[1]-b[1])**2 for b in P if b != a]
+        if len(d) != len(set(d)):
+            return False
+    return True
+
+def transforms(t):
+    I = lambda x, y: (x, y)
+    R = lambda x, y: (99-x, 99-y)
+    return {"none": [I], "rot2": [I, R], "mirror": [I, lambda x, y: (99-x, y)],
+            "axes": [I, lambda x, y: (99-x, y), lambda x, y: (x, 99-y), R],
+            "diag": [I, lambda x, y: (y, x)],
+            "diags": [I, lambda x, y: (y, x), lambda x, y: (99-y, 99-x), R]}[t]
+
+class State:
+    def __init__(self, t, tab):
+        self.tab = tab
+        self.orb = np.zeros((M, 4), np.int64)
+        self.orbn = np.zeros(M, np.int64)
+        reps = []
+        seen = set()
+        g = transforms(t)
+        for x in range(N):
+            for y in range(N):
+                if (x, y) in seen:
+                    continue
+                o = sorted(set(f(x, y) for f in g))
+                seen.update(o)
+                if not valid(o):
+                    continue
+                r = x*N+y
+                reps.append(r)
+                self.orbn[r] = len(o)
+                for j, (a, b) in enumerate(o):
+                    self.orb[r, j] = a*N+b
+        self.reps = np.array(reps, np.int64)
+        self.block = np.zeros(M, np.int32)
+        self.pts = np.zeros(M, np.int64)
+        self.k = np.zeros(1, np.int64)
+        self.chosen = np.zeros(M, np.int64)
+        self.nc = np.zeros(1, np.int64)
+        self.inC = np.zeros(M, np.bool_)
+
+    def load(self, points):
+        self.block[:] = 0
+        self.inC[:] = False
+        self.k[0] = 0
+        self.nc[0] = 0
+        S = set(int(p) for p in points)
+        for r in self.reps:
+            n = self.orbn[r]
+            if all(int(self.orb[r, j]) in S for j in range(n)):
+                if add_orbit(r, self.block, self.pts, self.k, self.orb, self.orbn, *self.tab):
+                    self.chosen[self.nc[0]] = r
+                    self.nc[0] += 1
+                    self.inC[r] = True
+
+def run(st, until, bias, weight, pdown, best, gbest, lock, stall=20):
+    # best is (size, points); returns the best found in this run
+    last = time.time()
+    while time.time() < until:
+        search(50, st.reps, st.block, st.pts, st.k, st.chosen, st.nc, st.inC,
+               st.orb, st.orbn, *st.tab, weight, bias, pdown)
+        size = int(st.k[0])
+        if size > best[0]:
+            best = (size, st.pts[:size].copy())
+            last = time.time()
+            if size > gbest.value:
+                P = [(int(p)//N, int(p) % N) for p in best[1]]
+                with lock:
+                    if size > gbest.value and valid(P):
+                        with open("candidate.tmp", "w") as f:
+                            json.dump({"points": P}, f)
+                        os.replace("candidate.tmp", "candidate.json")
+                        gbest.value = size
+        elif size == best[0]:
+            best = (size, st.pts[:size].copy())
+        if time.time() - last > stall:
+            st.load(best[1])
+            last = time.time()
+    return best
+
+def worker(wid, seed, t0, tab, gbest, lock):
+    rng = np.random.default_rng([seed, wid])
+    seed_rng(int(rng.integers(2**31)))
+    c = np.arange(N) - 49.5
+    rad = (c[:, None]**2 + c[None, :]**2).ravel()
+    edge = np.maximum(np.abs(c[:, None]), np.abs(c[None, :])).ravel()
+    names = ["axes", "diags", "rot2", "diag", "mirror", "none"]
+    states = {t: State(t, tab) for t in names}
+    plan = ["axes", "diags", "axes", "diags", "axes" if wid == 0 else "diags",
+            "rot2" if wid == 0 else "diag"]
+    pool = []
+    for i, t in enumerate(plan):
+        st = states[t]
+        st.load([])
+        b = run(st, time.time() + 20, float(rng.choice([0.0, 0.5, 1.0])),
+                [rad, edge][i % 2], 0.01, (0, np.zeros(0, np.int64)), gbest, lock)
+        pool.append((b[0], i, t, b[1]))
+        print(f"w{wid} {t} restart best {b[0]} at {time.time()-t0:.0f}s", flush=True)
+    pool.sort(key=lambda z: (-z[0], z[1]))
+    seg = 0
+    while time.time() < t0 + 225:
+        j = [0, 0, 1, 2][seg % 4]
+        size, i, t, P = pool[j]
+        st = states[t]
+        st.load(P)
+        b = run(st, min(time.time() + 18, t0 + 225), float(rng.choice([0.0, 0.3, 0.7, 1.0])),
+                [rad, edge][int(rng.integers(2))], float(rng.choice([0.002, 0.01, 0.03])),
+                (size, P), gbest, lock)
+        pool[j] = (b[0], i, t, b[1])
+        print(f"w{wid} {t} intensify {b[0]} global {gbest.value}", flush=True)
+        pool.sort(key=lambda z: (-z[0], z[1]))
+        seg += 1
+    # break symmetry
+    size, i, t, P = pool[0]
+    sub = {"axes": ["rot2", "mirror", "none"], "diags": ["rot2", "diag", "none"],
+           "rot2": ["none"], "diag": ["none"]}[t]
+    end = t0 + 284
+    for n, u in enumerate(sub):
+        st = states[u]
+        st.load(P)
+        until = time.time() + (end - time.time()) / (len(sub) - n)
+        b = run(st, until, 0.5, rad, 0.01, (int(st.k[0]), st.pts[:st.k[0]].copy()), gbest, lock)
+        if b[0] >= size:
+            size, P = b
+        print(f"w{wid} polish {u} {b[0]} global {gbest.value}", flush=True)
+
+if __name__ == "__main__":
+    t0 = time.time()
+    seed = int(sys.argv[1])
+    tab = tables()
+    warm = State("axes", tab)  # compile once before forking
+    search(3, warm.reps, warm.block, warm.pts, warm.k, warm.chosen, warm.nc, warm.inC,
+           warm.orb, warm.orbn, *tab, np.zeros(M), 0.5, 0.01)
+    warm.load([])
+    seed_rng(seed % (2**31))
+    print(f"ready at {time.time()-t0:.0f}s", flush=True)
+    ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
+    gbest = ctx.Value('i', 0)
+    lock = ctx.Lock()
+    ps = [ctx.Process(target=worker, args=(i, seed, t0, tab, gbest, lock)) for i in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, t0 + 292 - time.time()))
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    print("FINAL", gbest.value)
+```
+
+===== USER 58e529d59805
+Program 2 finished. Exit status: ok. Run time: 284.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+ready at 4s
+w0 axes restart best 152 at 24s
+w1 axes restart best 152 at 24s
+w0 diags restart best 148 at 44s
+w1 diags restart best 152 at 44s
+w0 axes restart best 152 at 64s
+w1 axes restart best 148 at 64s
+w0 diags restart best 152 at 84s
+w1 diags restart best 152 at 84s
+w0 axes restart best 152 at 104s
+w1 diags restart best 148 at 104s
+w0 rot2 restart best 144 at 124s
+w1 diag restart best 148 at 124s
+w0 axes intensify 152 global 152
+w1 axes intensify 152 global 152
+w0 axes intensify 152 global 152
+w1 axes intensify 152 global 152
+w0 axes intensify 152 global 152
+w1 diags intensify 152 global 152
+w0 diags intensify 152 global 152
+w1 diags intensify 152 global 152
+w0 axes intensify 152 global 152
+w1 axes intensify 152 global 152
+w1 axes intensify 152 global 152
+w0 axes intensify 152 global 152
+w1 polish rot2 154 global 154
+w0 polish rot2 152 global 154
+w1 polish mirror 154 global 154
+w0 polish mirror 152 global 154
+w1 polish none 154 global 154
+w0 polish none 152 global 154
+FINAL 154
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 58e529d59805
