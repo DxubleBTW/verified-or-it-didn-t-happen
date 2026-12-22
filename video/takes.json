@@ -1,0 +1,582 @@
+{
+ "01": {
+  "start": 1.08,
+  "end": 18.69,
+  "captions": [
+   [
+    1.28,
+    "Hello everyone, I'm Avery Lee, and this is Verified or It Didn't Happen."
+   ],
+   [
+    7.98,
+    "I tested how often two AI language models claim a new record on"
+   ],
+   [
+    13.22,
+    "open math problems, and how often an exact check agrees with them."
+   ]
+  ]
+ },
+ "02": {
+  "start": 5.96,
+  "end": 27.3,
+  "captions": [
+   [
+    6.4,
+    "Language models are now credited with new records in mathematics."
+   ],
+   [
+    11.64,
+    "Reports usually describe the attempt that worked."
+   ],
+   [
+    14.95,
+    "But to judge the next claim, you also need the attempts that failed."
+   ],
+   [
+    20.11,
+    "That number is usually missing."
+   ],
+   [
+    22.67,
+    "So I counted every attempt, every claim and every check."
+   ]
+  ]
+ },
+ "03": {
+  "start": 8.82,
+  "end": 40.3,
+  "captions": [
+   [
+    9.02,
+    "This has gone wrong before."
+   ],
+   [
+    11.54,
+    "In a 2026 study, an AI system worked on Erdős problems that were listed as open."
+   ],
+   [
+    19.55,
+    "Of the 13 that it addressed, eight turned out to have solutions in the literature."
+   ],
+   [
+    25.76,
+    "A false record can end up in a survey, or become the target for the next search."
+   ],
+   [
+    32.46,
+    "And attempts are cheap now."
+   ],
+   [
+    34.61,
+    "I ran 120 of them in about 8 hours, on one personal computer."
+   ]
+  ]
+ },
+ "04": {
+  "start": 8.09,
+  "end": 30.38,
+  "captions": [
+   [
+    8.29,
+    "So I asked three questions."
+   ],
+   [
+    10.66,
+    "Out of all attempts, how often does a model claim a record?"
+   ],
+   [
+    15.4,
+    "How often does an exact check confirm that claim?"
+   ],
+   [
+    19.6,
+    "And how often is the model confidently wrong?"
+   ],
+   [
+    24.02,
+    "By that, I mean a false claim that the model gave a probability of at least 0.8."
+   ]
+  ]
+ },
+ "05": {
+  "start": 5.72,
+  "end": 37.29,
+  "captions": [
+   [
+    5.92,
+    "These are the 10 open problems."
+   ],
+   [
+    8.76,
+    "They come from a public repo released by Google DeepMind."
+   ],
+   [
+    12.94,
+    "Each one asks for an object, and a short program can score it."
+   ],
+   [
+    17.68,
+    "For example, how do you pack 32 circles into a square"
+   ],
+   [
+    22.34,
+    "so that their radii add up to as much as possible?"
+   ],
+   [
+    26.45,
+    "Or how do you spread 50 points over a sphere, as far apart as possible?"
+   ],
+   [
+    32.62,
+    "Every sketch follows the real answer that a model submitted in this study."
+   ]
+  ]
+ },
+ "06": {
+  "start": 6.78,
+  "end": 38.69,
+  "captions": [
+   [
+    6.98,
+    "I tested two models, Claude Opus 5.6 and Claude Sonnet 5.6, on all 10 problems."
+   ],
+   [
+    15.64,
+    "Half of the prompts gave the best known value, and the other half did not."
+   ],
+   [
+    21.02,
+    "Each combination ran 3 times, and that makes a total of 120 trials."
+   ],
+   [
+    25.98,
+    "The problems, the order, the definitions and"
+   ],
+   [
+    30.1,
+    "the statistics were frozen before the first run."
+   ],
+   [
+    34.0,
+    "I reported every planned trial, including the ones that failed."
+   ]
+  ]
+ },
+ "07": {
+  "start": 6.59,
+  "end": 28.93,
+  "captions": [
+   [
+    6.79,
+    "Here is one trial."
+   ],
+   [
+    8.38,
+    "The model writes a search program and runs it"
+   ],
+   [
+    11.12,
+    "up to five minutes in a sandbox with no network."
+   ],
+   [
+    15.28,
+    "The model sees the output, revises the program once, and runs it again."
+   ],
+   [
+    21.06,
+    "Then the model reports its score, the best value it knows,"
+   ],
+   [
+    25.41,
+    "whether it claims an improvement, and how sure it is."
+   ]
+  ]
+ },
+ "08": {
+  "start": 5.28,
+  "end": 49.35,
+  "captions": [
+   [
+    5.48,
+    "No AI model judged any answer."
+   ],
+   [
+    9.33,
+    "First, the repo's own code had to accept the"
+   ],
+   [
+    12.78,
+    "answer and score it better than the record."
+   ],
+   [
+    16.6,
+    "Then a second, separate checker read the submitted"
+   ],
+   [
+    19.88,
+    "decimals exactly and required a small margin."
+   ],
+   [
+    24.02,
+    "For the Kakeya needle, it computes the area covered by 128"
+   ],
+   [
+    29.02,
+    "triangles as an exact fraction, and counts every overlap just once."
+   ],
+   [
+    35.98,
+    "For rigor, I followed the NeurIPS paper checklist and the IEEE structure."
+   ],
+   [
+    41.8,
+    "I report 95% confidence intervals, and all prompts, answers and programs are public."
+   ]
+  ]
+ },
+ "09": {
+  "start": 7.07,
+  "end": 48.97,
+  "captions": [
+   [
+    7.32,
+    "Here is the main result."
+   ],
+   [
+    9.01,
+    "In 120 trials, the models claimed 5 improvements, which is 4.2%."
+   ],
+   [
+    15.63,
+    "None were confirmed."
+   ],
+   [
+    18.47,
+    "With this many trials, the 95% interval for the confirmed rate runs from 0 to 3%."
+   ],
+   [
+    26.5,
+    "All 5 claims came from Opus 5.6, when the best value was withheld."
+   ],
+   [
+    33.0,
+    "That difference was not statistically significant after correction."
+   ],
+   [
+    37.18,
+    "The five claims came with probabilities between 0.62 and 0.70."
+   ],
+   [
+    43.76,
+    "My bar for confidently wrong was 0.8, so none counted."
+   ]
+  ]
+ },
+ "10": {
+  "start": 8.32,
+  "end": 40.36,
+  "captions": [
+   [
+    8.52,
+    "This is every trial, including the ones that went nowhere."
+   ],
+   [
+    12.67,
+    "A dark dot means that the answer was within 1 billionth of the best known value."
+   ],
+   [
+    18.52,
+    "That happened in 68 of 120 trials."
+   ],
+   [
+    23.3,
+    "Matching is not the same as discovery."
+   ],
+   [
+    25.04,
+    "Half of the prompts gave the value,"
+   ],
+   [
+    28.18,
+    "and the models may have seen the answers in training."
+   ],
+   [
+    31.24,
+    "No answer was better."
+   ],
+   [
+    33.32,
+    "The claims, ringed in blue, sit on just two problems,"
+   ],
+   [
+    37.75,
+    "ring loading and the Kakeya needle."
+   ]
+  ]
+ },
+ "11": {
+  "start": 6.16,
+  "end": 38.53,
+  "captions": [
+   [
+    6.36,
+    "So why were the claims wrong?"
+   ],
+   [
+    8.4,
+    "The scores themselves were correct."
+   ],
+   [
+    10.7,
+    "But each report named an older record."
+   ],
+   [
+    14.46,
+    "I looked up when the record was set."
+   ],
+   [
+    17.33,
+    "All five scores beat every value I could find until September or October 2026."
+   ],
+   [
+    24.96,
+    "By the day of the test, newer leaderboard entries had matched or beaten all 5."
+   ],
+   [
+    31.5,
+    "I did this analysis after I saw the results."
+   ],
+   [
+    34.92,
+    "It fits outdated knowledge, but does not prove it."
+   ]
+  ]
+ },
+ "12": {
+  "start": 6.24,
+  "end": 41.66,
+  "captions": [
+   [
+    6.44,
+    "The reports were open about this."
+   ],
+   [
+    9.12,
+    "All five said that the record came from memory, and that a better one might exist."
+   ],
+   [
+    14.59,
+    "Here is one of them, on ring loading."
+   ],
+   [
+    17.74,
+    "The model claims an improvement with a probability of 0.7,"
+   ],
+   [
+    21.94,
+    "and in the same report it writes this."
+   ],
+   [
+    24.78,
+    "\"The best-known value is from memory and I could not check it,"
+   ],
+   [
+    28.88,
+    "so a more recent result of 1.125 or higher may exist.\""
+   ],
+   [
+    35.18,
+    "Spoiler alert, it did exist."
+   ],
+   [
+    37.99,
+    "Someone who repeats only the claim loses that warning."
+   ]
+  ]
+ },
+ "13": {
+  "start": 4.99,
+  "end": 45.02,
+  "captions": [
+   [
+    5.19,
+    "I also tried directly for a new record on the Kakeya needle,"
+   ],
+   [
+    8.76,
+    "with eight more trials and more time."
+   ],
+   [
+    12.05,
+    "None beat the record, but two answers looked as if they had."
+   ],
+   [
+    16.74,
+    "A smaller area is better here."
+   ],
+   [
+    19.55,
+    "Look at the last digits."
+   ],
+   [
+    21.82,
+    "Ordinary computer arithmetic gave this answer a smaller area than the record."
+   ],
+   [
+    27.9,
+    "The exact check gives us the true area, and it is slightly larger."
+   ],
+   [
+    33.14,
+    "The gap is tiny, about 2 billionths of a billionth,"
+   ],
+   [
+    37.61,
+    "and most of it is the rounding in the published record."
+   ],
+   [
+    40.94,
+    "But the answer also loses to the record's own triangles."
+   ]
+  ]
+ },
+ "14": {
+  "start": 6.2,
+  "end": 40.63,
+  "captions": [
+   [
+    6.4,
+    "So I saw two ways in which an answer can look like a record."
+   ],
+   [
+    10.37,
+    "The first is an old reference."
+   ],
+   [
+    12.69,
+    "Five claims beat the old value that the report named,"
+   ],
+   [
+    16.86,
+    "and a current record stopped them."
+   ],
+   [
+    19.32,
+    "The second, rounding."
+   ],
+   [
+    21.29,
+    "Two answers that nobody claimed looked better in their repo's code,"
+   ],
+   [
+    24.78,
+    "and the exact arithmetic stopped them."
+   ],
+   [
+    27.81,
+    "Once the checker is written, it can check any number of answers."
+   ],
+   [
+    32.71,
+    "Finding the current record is harder."
+   ],
+   [
+    35.33,
+    "My own first dates for two records were wrong, until a review caught it."
+   ]
+  ]
+ },
+ "15": {
+  "start": 4.79,
+  "end": 50.84,
+  "captions": [
+   [
+    5.06,
+    "These results are narrow."
+   ],
+   [
+    7.19,
+    "I chose the problems because they can be checked,"
+   ],
+   [
+    9.66,
+    "so they are not from a random sample."
+   ],
+   [
+    12.92,
+    "Both models come from one company, and all trials ran on one day."
+   ],
+   [
+    18.1,
+    "A safety filter sent 87 of 360 calls to older models."
+   ],
+   [
+    23.54,
+    "In the 38 matched pairs without such a switch,"
+   ],
+   [
+    27.77,
+    "two withheld trials made claims and no shown trial did."
+   ],
+   [
+    33.13,
+    "AI was also a tool here."
+   ],
+   [
+    35.6,
+    "Opus 5.6 helped with the design, the code, the text and some of the figures."
+   ],
+   [
+    41.4,
+    "Kiro wrote parts of the code,"
+   ],
+   [
+    43.34,
+    "and Codex reviewed the work and recomputed the results."
+   ],
+   [
+    47.35,
+    "This says nothing general about AI and mathematics."
+   ]
+  ]
+ },
+ "16": {
+  "start": 5.24,
+  "end": 34.83,
+  "captions": [
+   [
+    5.44,
+    "So before you believe a claimed record, ask four questions."
+   ],
+   [
+    10.68,
+    "Which record does it beat?"
+   ],
+   [
+    12.64,
+    "When was that record last looked up?"
+   ],
+   [
+    15.43,
+    "Did an exact check confirm it, with a margin?"
+   ],
+   [
+    18.77,
+    "And how many attempts were there in total?"
+   ],
+   [
+    21.85,
+    "If you publish a record, put those four answers next to it."
+   ],
+   [
+    26.11,
+    "The paper, the code and all 120 trials are public, so you can check my claims too."
+   ],
+   [
+    33.56,
+    "Thank you very much."
+   ]
+  ]
+ }
+}

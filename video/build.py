@@ -4,8 +4,10 @@
 
 Needs Windows, PowerPoint and ffmpeg. Also writes video/script.md, the text to read aloud.
 The voice is the Windows speech voice unless video/voice/ holds a recording named 01, 02, ... (m4a, mp3 or wav); a
-recording replaces the computer voice for that slide.
+recording replaces the computer voice for that slide. video/takes.json says which part of each recording is used and holds
+its captions, written from what was said, with the time in the recording at which each one starts.
 """
+import json
 import re
 import subprocess
 import tempfile
@@ -18,6 +20,8 @@ HERE = Path(__file__).resolve().parent
 DECK = HERE.parent / "slides" / "slides.pptx"
 PAUSE = 0.35  # seconds after each sentence
 TAIL = 0.7  # extra seconds at the end of each slide
+LEAD = 0.25  # seconds of picture before a recording starts
+LOUD = -16  # target loudness of a recording, in LUFS
 
 EXPORT = r"""param($deck, $out)
 $had = @(Get-Process POWERPNT -ErrorAction SilentlyContinue).Count
@@ -53,6 +57,11 @@ def seconds(f):
     return float(out.stdout)
 
 
+def loudness(f):
+    done = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(f), "-af", "highpass=f=70,ebur128", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return float(re.findall(r"I:\s+(-?[\d.]+) LUFS", done.stderr)[-1])
+
+
 def stamp(t):
     ms = round(t * 1000)
     return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
@@ -69,9 +78,19 @@ def main():
         if lines:
             (tmp / "lines.txt").write_text("\n".join(lines), encoding="utf-8")
             powershell(tmp, "speak.ps1", SPEAK, tmp / "lines.txt")
+        takes = json.loads((HERE / "takes.json").read_text(encoding="utf-8")) if (HERE / "takes.json").exists() else {}
         captions, clock, jobs, lengths = [], 0.0, [], []
         for i, group in enumerate(sentences):
-            if i in own:
+            take = takes.get(f"{i + 1:02}") if i in own else None
+            if take:
+                start, end = take["start"], take["end"]
+                group = [c[1] for c in take["captions"]]
+                at = [c[0] - start for c in take["captions"]] + [end - start]
+                spans = [LEAD + at[1], *(b - a for a, b in zip(at[1:], at[2:]))]
+                inputs = ["-i", own[i]]
+                chain = (f"[1:a]atrim={start}:{end},asetpts=PTS-STARTPTS,highpass=f=70,afade=t=in:d=0.05,afade=t=out:st={end - start - 0.1:.2f}:d=0.1,"
+                         f"volume={LOUD - loudness(own[i]):.1f}dB,aresample=192000,alimiter=limit=0.8:level=false,aresample=48000,adelay={round(LEAD * 1000)}:all=1[v];")
+            elif i in own:
                 total = seconds(own[i])
                 spans = [total * len(s) / sum(map(len, group)) for s in group]
                 inputs, chain = ["-i", own[i]], "[1:a]highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11[v];"

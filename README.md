@@ -12,7 +12,7 @@ By Avery Lee, for CSAI Research Winter 26.
 |---|---|
 | **Paper** | [paper.pdf](paper/paper.pdf) (8 pages) |
 | **Slides** | [slides.pdf](slides/slides.pdf), or [slides.pptx](slides/slides.pptx) with speaker notes |
-| **Video** | Coming soon |
+| **Video** | [Walkthrough, 8 min 50 s](video/walkthrough.mp4) with [captions](video/walkthrough.srt) |
 | **Download** | [Release v1.0](https://github.com/DxubleBTW/verified-or-it-didn-t-happen/releases/tag/v1.0) with the paper and the slides |
 
 ## What I found
@@ -52,7 +52,7 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `figures/` | The code that draws the figures, and the figures |
 | `paper/` | The paper, its source and the code that fills in its numbers |
 | `slides/` | The slide deck, its sketches (drawn by code from the results), and the code that builds them |
-| `video/` | The walkthrough script, a draft video with a computer voice, and the code that builds it |
+| `video/` | The walkthrough video, its script and captions, and the code that builds it |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
 | `docs/devpost/` | The text and diagrams of the Devpost page, and the code that draws the diagrams |
 | `tests/` | Tests |
