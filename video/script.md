@@ -34,7 +34,7 @@ Here is one trial. The model writes a search program, and it runs for up to five
 
 No AI model judged any answer. First, the repository's own code had to accept the answer and score it better than the record. Then a second, separate checker read the submitted decimals exactly and required a small margin. For the Kakeya needle, it computes the area covered by 128 triangles as an exact fraction, and counts every overlap just once. For rigor, I followed the NeurIPS paper checklist and the IEEE structure. I report 95 percent confidence intervals, and all prompts, answers and programs are public.
 
-## 09. The models claimed five records, and none held up (about 45 seconds)
+## 09. The models claimed five records, and none held up (about 40 seconds)
 
 Here is the main result. In 120 trials the models claimed five improvements, which is 4.2%. None was confirmed. With this many trials, the 95 percent interval for the confirmed rate runs from 0 to 3 percent. All five claims came from Opus 5.6, when the best value was withheld. That difference was not statistically significant after correction. The five claims came with probabilities between 0.62 and 0.70. My bar for confidently wrong was 0.8, so none counted.
 
@@ -58,7 +58,7 @@ I also tried directly for a new record on the Kakeya needle, with 8 more trials 
 
 So I saw two ways in which an answer can look like a record. The first is an old reference. Five claims beat the old value that their report named, and a current record stopped them. The second is rounding. Two answers that nobody claimed looked better in the repository's code, and exact arithmetic stopped them. Once the checker is written, it can check any number of answers. Finding the current record is harder. My own first dates for two records were wrong, until a review caught it.
 
-## 15. These results cover ten problems and two models (about 45 seconds)
+## 15. These results cover ten problems and two models (about 50 seconds)
 
 These results are narrow. I chose the problems because they can be checked, so they are not a random sample. Both models come from one company, and all trials ran on one day. A safety filter sent 87 of 360 calls to older models. In the 38 matched pairs without such a switch, two withheld trials made claims and no shown trial did. AI was also a tool here. Opus 5.6 helped with the design, the code, the text, the figures and these sketches. Kiro wrote parts of the code. Codex reviewed the work and recomputed the results. This says nothing general about AI and mathematics.
 
