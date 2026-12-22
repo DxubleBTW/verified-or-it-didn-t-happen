@@ -1,0 +1,790 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 3d50c1bb5c09. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 3d50c1bb5c09
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 168. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 3d50c1bb5c09
+This program runs a symmetry-reduced local search. I haven't run it, so I don't know yet whether it can beat 168.
+
+**Method**
+- **Blocking counts:** for every grid point, it keeps the number of ways that point is currently forbidden. The forbidding points lie on two circles and one perpendicular bisector for each pair in the set, so adding or removing a point is cheap.
+- **Symmetry:** it searches sets invariant under several symmetry groups (none, mirror, diagonal, 180° rotation and two double mirrors). It adds or removes whole orbits at a time.
+- **Local search:** it removes a few orbits, refills the set greedily until no orbit can be added, and keeps the result if it is no smaller. Some runs favour points far from the centre.
+- **Schedule:** short runs over all configurations come first. The most promising ones then get the remaining time, on both CPUs.
+- **Checking:** every new best set is verified exactly before it is written to `candidate.json`.
+
+```python
+import sys, time, json
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+N = 100
+M = N*N
+
+def circles():
+    lists = [[] for _ in range(2*99*99+1)]
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            lists[dx*dx+dy*dy].append((dx, dy))
+    start = np.zeros(len(lists)+1, np.int64)
+    for i, l in enumerate(lists):
+        start[i+1] = start[i]+len(l)
+    off = np.array([p for l in lists for p in l], np.int64)
+    return start, off
+
+@njit
+def update(p, q, delta, cnt, start, off):
+    px = p//100; py = p%100; qx = q//100; qy = q%100
+    dx = qx-px; dy = qy-py
+    d = dx*dx+dy*dy
+    for k in range(start[d], start[d+1]):
+        ox = off[k,0]; oy = off[k,1]
+        x = px+ox; y = py+oy
+        if 0 <= x < 100 and 0 <= y < 100:
+            cnt[x*100+y] += delta
+        x = qx+ox; y = qy+oy
+        if 0 <= x < 100 and 0 <= y < 100:
+            cnt[x*100+y] += delta
+    rhs = qx*qx+qy*qy-px*px-py*py
+    if rhs & 1:
+        return
+    h = rhs//2
+    if abs(dy) >= abs(dx):
+        for x in range(100):
+            num = h-dx*x
+            if num % dy == 0:
+                y = num//dy
+                if 0 <= y < 100:
+                    cnt[x*100+y] += delta
+    else:
+        for y in range(100):
+            num = h-dy*y
+            if num % dx == 0:
+                x = num//dx
+                if 0 <= x < 100:
+                    cnt[x*100+y] += delta
+
+@njit
+def addpt(p, S, pos, n, cnt, start, off):
+    for i in range(n[0]):
+        update(p, S[i], 1, cnt, start, off)
+    S[n[0]] = p
+    pos[p] = n[0]
+    n[0] += 1
+
+@njit
+def delpt(p, S, pos, n, cnt, start, off):
+    i = pos[p]
+    n[0] -= 1
+    last = S[n[0]]
+    S[i] = last
+    pos[last] = i
+    pos[p] = -1
+    for j in range(n[0]):
+        update(p, S[j], -1, cnt, start, off)
+
+@njit
+def addorb(o, orb, olen, S, pos, n, cnt, start, off):
+    L = olen[o]
+    for k in range(L):
+        p = orb[o,k]
+        if cnt[p] != 0 or pos[p] >= 0:
+            for j in range(k):
+                delpt(orb[o,j], S, pos, n, cnt, start, off)
+            return False
+        addpt(p, S, pos, n, cnt, start, off)
+    return True
+
+@njit
+def delorb(o, orb, olen, S, pos, n, cnt, start, off):
+    for k in range(olen[o]):
+        delpt(orb[o,k], S, pos, n, cnt, start, off)
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+@njit
+def run(iters, orb, olen, weight, noise, act, na, S, pos, n, cnt, start, off, best, bestn):
+    m = orb.shape[0]
+    free = np.zeros(m, np.int64)
+    key = np.zeros(m)
+    removed = np.zeros(64, np.int64)
+    added = np.zeros(1024, np.int64)
+    for it in range(iters):
+        old = n[0]
+        r = np.random.random()
+        k = 1
+        if r > 0.45: k = 2
+        if r > 0.75: k = 3
+        if r > 0.90: k = 4
+        if r > 0.97: k = np.random.randint(5, 12)
+        k = min(k, na[0])
+        for i in range(k):
+            j = np.random.randint(na[0])
+            o = act[j]
+            removed[i] = o
+            na[0] -= 1
+            act[j] = act[na[0]]
+            delorb(o, orb, olen, S, pos, n, cnt, start, off)
+        nf = 0
+        for o in range(m):
+            p = orb[o,0]
+            if cnt[p] == 0 and pos[p] < 0:
+                free[nf] = o
+                key[nf] = weight[o] + noise*np.random.random()
+                for i in range(k):
+                    if removed[i] == o:
+                        key[nf] -= 1000.0
+                nf += 1
+        nadd = 0
+        while nf > 0:
+            bi = 0
+            for i in range(1, nf):
+                if key[i] > key[bi]:
+                    bi = i
+            o = free[bi]
+            if addorb(o, orb, olen, S, pos, n, cnt, start, off):
+                added[nadd] = o
+                nadd += 1
+                act[na[0]] = o
+                na[0] += 1
+            nf -= 1
+            free[bi] = free[nf]
+            key[bi] = key[nf]
+            w = 0
+            for i in range(nf):
+                p = orb[free[i],0]
+                if cnt[p] == 0 and pos[p] < 0:
+                    free[w] = free[i]
+                    key[w] = key[i]
+                    w += 1
+            nf = w
+        if n[0] > bestn[0]:
+            bestn[0] = n[0]
+            best[:n[0]] = S[:n[0]]
+        if n[0] < old and np.random.random() > 0.002:
+            # revert: added orbits sit at the end of act
+            for i in range(nadd-1, -1, -1):
+                delorb(added[i], orb, olen, S, pos, n, cnt, start, off)
+            na[0] -= nadd
+            for i in range(k):
+                addorb(removed[i], orb, olen, S, pos, n, cnt, start, off)
+                act[na[0]] = removed[i]
+                na[0] += 1
+
+def mx(x,y): return (99-x,y)
+def my(x,y): return (x,99-y)
+def dg(x,y): return (y,x)
+def ad(x,y): return (99-y,99-x)
+def r2(x,y): return (99-x,99-y)
+GROUPS = {"none":[], "mirror":[mx], "diag":[dg], "rot2":[r2], "d2axis":[mx,my], "d2diag":[dg,ad]}
+
+def orbits(name):
+    seen = set(); res = []
+    for x in range(100):
+        for y in range(100):
+            if (x,y) in seen: continue
+            o = [(x,y)]
+            for p in o:
+                for g in GROUPS[name]:
+                    q = g(*p)
+                    if q not in o: o.append(q)
+            seen.update(o)
+            res.append([a*100+b for a,b in o])
+    orb = np.zeros((len(res),4), np.int64)
+    olen = np.zeros(len(res), np.int64)
+    for i,o in enumerate(res):
+        orb[i,:len(o)] = o
+        olen[i] = len(o)
+    return orb, olen
+
+def valid(pts):
+    if len(set(pts)) != len(pts): return False
+    for a in pts:
+        d = [(a//100-b//100)**2+(a%100-b%100)**2 for b in pts if b != a]
+        if len(set(d)) != len(d): return False
+    return True
+
+def work(job):
+    name, bias, seed, dur, init = job
+    t0 = time.time()
+    np.random.seed(seed % (2**32)); seed_rng(seed % (2**32))
+    start, off = circles()
+    orb, olen = orbits(name)
+    m = len(olen)
+    x = orb[:,0]//100; y = orb[:,0]%100
+    weight = bias*np.sqrt((x-49.5)**2+(y-49.5)**2)/70.0
+    S = np.zeros(1000, np.int64); pos = -np.ones(M, np.int64)
+    n = np.zeros(1, np.int64); cnt = np.zeros(M, np.int32)
+    act = np.zeros(1000, np.int64); na = np.zeros(1, np.int64)
+    best = np.zeros(1000, np.int64); bestn = np.zeros(1, np.int64)
+    if init is not None:
+        have = set(init)
+        for o in range(m):
+            if int(orb[o,0]) in have and addorb(o, orb, olen, S, pos, n, cnt, start, off):
+                act[na[0]] = o; na[0] += 1
+        bestn[0] = n[0]; best[:n[0]] = S[:n[0]]
+    # initial fill
+    for o in sorted(range(m), key=lambda i: -(weight[i]+np.random.random())):
+        if addorb(o, orb, olen, S, pos, n, cnt, start, off):
+            act[na[0]] = o; na[0] += 1
+    if n[0] > bestn[0]:
+        bestn[0] = n[0]; best[:n[0]] = S[:n[0]]
+    its = 0; chunk = 20
+    while time.time()-t0 < dur:
+        t = time.time()
+        run(chunk, orb, olen, weight, 1.0, act, na, S, pos, n, cnt, start, off, best, bestn)
+        its += chunk
+        if time.time()-t < 0.3: chunk *= 2
+    return name, bias, int(bestn[0]), [int(v) for v in best[:bestn[0]]], its
+
+def main():
+    T0 = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    overall = [0]
+    def save(res, tag):
+        name, bias, sz, pts, its = res
+        print(tag, name, bias, "size", sz, "iters", its, "t", int(time.time()-T0), flush=True)
+        if sz > overall[0] and valid(pts):
+            overall[0] = sz
+            with open("candidate.json","w") as f:
+                json.dump({"points":[[p//100,p%100] for p in pts]}, f)
+            print("SAVED verified", sz, flush=True)
+    pool = mp.Pool(2)
+    k = 0
+    results = []
+    jobs = []
+    for bias in [0.3, 1.5]:
+        for name in GROUPS:
+            k += 1
+            jobs.append((name, bias, seed*1000+k, 11.0, None))
+    for res in pool.imap_unordered(work, jobs):
+        save(res, "p1"); results.append(res)
+    # phase 2: top 4
+    results.sort(key=lambda r: -r[2])
+    jobs = []
+    for r in results[:4]:
+        k += 1
+        jobs.append((r[0], r[1], seed*1000+k, 30.0, r[3]))
+    res2 = []
+    for res in pool.imap_unordered(work, jobs):
+        save(res, "p2"); res2.append(res)
+    res2.sort(key=lambda r: -r[2])
+    left = 285 - (time.time()-T0)
+    if left > 15:
+        jobs = []
+        for r in res2[:2]:
+            k += 1
+            jobs.append((r[0], r[1], seed*1000+k, left-4, r[3]))
+        for res in pool.imap_unordered(work, jobs):
+            save(res, "p3")
+    pool.close(); pool.join()
+    print("FINAL best", overall[0])
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 3d50c1bb5c09
+Program 1 finished. Exit status: ok. Run time: 281.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+p1 none 0.3 size 139 iters 66560 t 11
+SAVED verified 139
+p1 mirror 0.3 size 142 iters 35840 t 11
+SAVED verified 142
+p1 rot2 0.3 size 138 iters 53740 t 22
+p1 diag 0.3 size 148 iters 51180 t 22
+SAVED verified 148
+p1 d2axis 0.3 size 148 iters 25580 t 33
+p1 d2diag 0.3 size 148 iters 25580 t 33
+p1 mirror 1.5 size 142 iters 53740 t 44
+p1 none 1.5 size 140 iters 104940 t 44
+p1 rot2 1.5 size 138 iters 53740 t 56
+p1 diag 1.5 size 140 iters 53740 t 56
+p1 d2axis 1.5 size 148 iters 25580 t 67
+p1 d2diag 1.5 size 26 iters 3100 t 67
+p2 diag 0.3 size 148 iters 139500 t 97
+p2 d2axis 0.3 size 148 iters 69100 t 97
+p2 d2axis 1.5 size 152 iters 72940 t 128
+SAVED verified 152
+p2 d2diag 0.3 size 148 iters 74220 t 128
+p3 d2axis 1.5 size 152 iters 376300 t 281
+p3 diag 0.3 size 148 iters 755180 t 281
+FINAL best 152
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 3d50c1bb5c09
+The main change is speed, since the first program most likely stalled for lack of search iterations. I haven't run this version, so I can't say whether it reaches or beats 168.
+
+- **One update per symmetry class:** blocking counts are now kept per orbit, not per grid point. This avoids redundant updates for symmetric pairs of points.
+- **Faster bisectors:** the program jumps straight between the lattice points on each perpendicular bisector, instead of scanning all 100 rows or columns.
+- **Live free list:** the list of addable orbits is updated as counts change, so the whole grid is no longer rescanned at every step.
+- **Exact insertion check:** conflicts inside a new orbit are tested before it is added.
+- **Schedule:** many short runs over symmetry groups and edge preferences come first. The best ones then get progressively longer, and a final step tries to improve them without any symmetry constraint.
+
+```python
+import sys, time, json, math
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+def make_tables():
+    lists = [[] for _ in range(2*99*99+1)]
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            lists[dx*dx+dy*dy].append((dx, dy))
+    start = np.zeros(len(lists)+1, np.int64)
+    for i, l in enumerate(lists):
+        start[i+1] = start[i]+len(l)
+    off = np.array([p for l in lists for p in l], np.int64)
+    # for a*u + b*v = h with b != 0: G = gcd, INV = inverse of a/G mod |b|/G
+    G = np.zeros((199,199), np.int64)
+    INV = np.zeros((199,199), np.int64)
+    for a in range(-99,100):
+        for b in range(-99,100):
+            if b == 0: continue
+            g = math.gcd(a,b)
+            B = abs(b)//g
+            G[a+99,b+99] = g
+            if B > 1:
+                INV[a+99,b+99] = pow((a//g) % B, -1, B)
+    return start, off, G, INV
+
+# state tuple T = (orb, olen, orbid, start, off, G, INV)
+# st tuple = (cnt, fl, fpos, sel, spos, info, mark, ok)
+# info: 0 nfree, 1 nsel, 2 npoints, 3 stamp
+
+@njit
+def bump(c, delta, T, st):
+    j = T[2][c]
+    cnt, fl, fpos, sel, spos, info, mark, ok = st
+    old = cnt[j]
+    cnt[j] = old+delta
+    if old == 0:
+        i = fpos[j]
+        if i >= 0:
+            info[0] -= 1
+            last = fl[info[0]]
+            fl[i] = last
+            fpos[last] = i
+            fpos[j] = -1
+    elif old+delta == 0:
+        if ok[j] and spos[j] < 0 and fpos[j] < 0:
+            fl[info[0]] = j
+            fpos[j] = info[0]
+            info[0] += 1
+
+@njit
+def update(p, q, delta, T, st):
+    orb, olen, orbid, start, off, G, INV = T
+    px = p//100
+    py = p%100
+    qx = q//100
+    qy = q%100
+    dx = qx-px
+    dy = qy-py
+    d = dx*dx+dy*dy
+    for k in range(start[d], start[d+1]):
+        ox = off[k,0]
+        oy = off[k,1]
+        x = px+ox
+        y = py+oy
+        if 0 <= x < 100 and 0 <= y < 100:
+            bump(x*100+y, delta, T, st)
+        x = qx+ox
+        y = qy+oy
+        if 0 <= x < 100 and 0 <= y < 100:
+            bump(x*100+y, delta, T, st)
+    rhs = qx*qx+qy*qy-px*px-py*py
+    if rhs & 1:
+        return
+    h = rhs//2
+    swap = abs(dy) < abs(dx)
+    a = dx
+    b = dy
+    if swap:
+        a = dy
+        b = dx
+    g = G[a+99,b+99]
+    if h % g != 0:
+        return
+    a1 = a//g
+    b1 = b//g
+    c1 = h//g
+    B = abs(b1)
+    u = (c1*INV[a+99,b+99]) % B
+    while u < 100:
+        v = (c1-a1*u)//b1
+        if 0 <= v < 100:
+            if swap:
+                bump(v*100+u, delta, T, st)
+            else:
+                bump(u*100+v, delta, T, st)
+        u += B
+
+@njit
+def pair(A, C, delta, T, st):
+    orb = T[0]
+    olen = T[1]
+    if A == C:
+        for k in range(1, olen[A]):
+            update(orb[A,0], orb[A,k], delta, T, st)
+    else:
+        lo = min(A, C)
+        hi = max(A, C)
+        for k in range(olen[hi]):
+            update(orb[lo,0], orb[hi,k], delta, T, st)
+
+@njit
+def add(o, T, st):
+    cnt, fl, fpos, sel, spos, info, mark, ok = st
+    i = fpos[o]
+    if i >= 0:
+        info[0] -= 1
+        last = fl[info[0]]
+        fl[i] = last
+        fpos[last] = i
+        fpos[o] = -1
+    n = info[1]
+    spos[o] = n
+    for k in range(n):
+        pair(o, sel[k], 1, T, st)
+    pair(o, o, 1, T, st)
+    sel[n] = o
+    info[1] = n+1
+    info[2] += T[1][o]
+
+@njit
+def remove(o, T, st):
+    cnt, fl, fpos, sel, spos, info, mark, ok = st
+    i = spos[o]
+    info[1] -= 1
+    last = sel[info[1]]
+    sel[i] = last
+    spos[last] = i
+    for k in range(info[1]):
+        pair(o, sel[k], -1, T, st)
+    pair(o, o, -1, T, st)
+    spos[o] = -1
+    info[2] -= T[1][o]
+    if cnt[o] == 0 and ok[o] and fpos[o] < 0:
+        fl[info[0]] = o
+        fpos[o] = info[0]
+        info[0] += 1
+
+@njit
+def check(o, T, st):
+    orb = T[0]
+    olen = T[1]
+    cnt, fl, fpos, sel, spos, info, mark, ok = st
+    info[3] += 1
+    s = info[3]
+    p = orb[o,0]
+    px = p//100
+    py = p%100
+    L = olen[o]
+    for k in range(1, L):
+        q = orb[o,k]
+        d = (q//100-px)**2+(q%100-py)**2
+        if mark[d] == s:
+            return False
+        mark[d] = s
+    ds = np.empty(4, np.int64)
+    for i in range(info[1]):
+        r = sel[i]
+        for k in range(olen[r]):
+            q = orb[r,k]
+            d = (q//100-px)**2+(q%100-py)**2
+            if mark[d] == s:
+                return False
+            mark[d] = s
+        a = orb[r,0]
+        for k in range(L):
+            q = orb[o,k]
+            ds[k] = (q//100-a//100)**2+(q%100-a%100)**2
+            for j in range(k):
+                if ds[j] == ds[k]:
+                    return False
+    return True
+
+@njit
+def fill(T, st, weight, tabu, ntabu, tmp, added):
+    cnt, fl, fpos, sel, spos, info, mark, ok = st
+    nadd = 0
+    for phase in range(2):
+        m = 0
+        for i in range(info[0]):
+            o = fl[i]
+            banned = False
+            if phase == 0:
+                for j in range(ntabu):
+                    if tabu[j] == o:
+                        banned = True
+            if not banned:
+                tmp[m] = o
+                m += 1
+        while m > 0:
+            bi = np.random.randint(m)
+            bk = weight[tmp[bi]]+np.random.random()
+            for t in range(2):
+                i = np.random.randint(m)
+                key = weight[tmp[i]]+np.random.random()
+                if key > bk:
+                    bk = key
+                    bi = i
+            o = tmp[bi]
+            m -= 1
+            tmp[bi] = tmp[m]
+            if cnt[o] == 0 and spos[o] < 0 and check(o, T, st):
+                add(o, T, st)
+                added[nadd] = o
+                nadd += 1
+    return nadd
+
+@njit
+def run(iters, T, st, weight, best, binfo, temp):
+    # binfo: 0 best points, 1 best norbits, 2 last improvement
+    cnt, fl, fpos, sel, spos, info, mark, ok = st
+    removed = np.zeros(32, np.int64)
+    added = np.zeros(1000, np.int64)
+    tmp = np.zeros(cnt.shape[0], np.int64)
+    for it in range(iters):
+        old = info[2]
+        r = np.random.random()
+        k = 1
+        if r > 0.35:
+            k = 2
+        if r > 0.70:
+            k = 3
+        if r > 0.88:
+            k = 4
+        if r > 0.97:
+            k = np.random.randint(5, 12)
+        k = min(k, info[1])
+        for i in range(k):
+            o = sel[np.random.randint(info[1])]
+            removed[i] = o
+            remove(o, T, st)
+        nadd = fill(T, st, weight, removed, k, tmp, added)
+        binfo[2] += 1
+        if info[2] > binfo[0]:
+            binfo[0] = info[2]
+            binfo[1] = info[1]
+            best[:info[1]] = sel[:info[1]]
+            binfo[2] = 0
+        if info[2] < old and np.random.random() > math_exp((info[2]-old)/temp):
+            for i in range(nadd-1, -1, -1):
+                remove(added[i], T, st)
+            for i in range(k-1, -1, -1):
+                add(removed[i], T, st)
+        if binfo[2] > 60000:
+            binfo[2] = 0
+            while info[1] > 0:
+                remove(sel[info[1]-1], T, st)
+            for i in range(binfo[1]):
+                add(best[i], T, st)
+
+@njit
+def math_exp(x):
+    return np.exp(x)
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+def mx(x,y): return (99-x,y)
+def my(x,y): return (x,99-y)
+def dg(x,y): return (y,x)
+def ad(x,y): return (99-y,99-x)
+def r2(x,y): return (99-x,99-y)
+GROUPS = {"d2axis":[mx,my], "d2diag":[dg,ad], "rot2":[r2], "diag":[dg], "mirror":[mx], "none":[]}
+TABLES = None
+
+def orbits(name):
+    seen = set()
+    res = []
+    for x in range(100):
+        for y in range(100):
+            if (x,y) in seen: continue
+            o = [(x,y)]
+            for p in o:
+                for g in GROUPS[name]:
+                    q = g(*p)
+                    if q not in o: o.append(q)
+            seen.update(o)
+            res.append([a*100+b for a,b in o])
+    orb = np.zeros((len(res),4), np.int64)
+    olen = np.zeros(len(res), np.int64)
+    orbid = np.zeros(10000, np.int64)
+    for i,o in enumerate(res):
+        orb[i,:len(o)] = o
+        olen[i] = len(o)
+        orbid[o] = i
+    return orb, olen, orbid
+
+def valid(pts):
+    if len(set(pts)) != len(pts): return False
+    for a in pts:
+        d = [(a//100-b//100)**2+(a%100-b%100)**2 for b in pts if b != a]
+        if len(set(d)) != len(d): return False
+    return True
+
+def work(job):
+    name, bias, temp, seed, dur, init = job
+    t0 = time.time()
+    np.random.seed(seed % (2**32))
+    seed_rng(seed % (2**32))
+    orb, olen, orbid = orbits(name)
+    T = (orb, olen, orbid) + TABLES
+    m = len(olen)
+    cnt = np.zeros(m, np.int32)
+    fl = np.zeros(m, np.int64)
+    fpos = -np.ones(m, np.int64)
+    sel = np.zeros(1000, np.int64)
+    spos = -np.ones(m, np.int64)
+    info = np.zeros(4, np.int64)
+    mark = np.zeros(20000, np.int64)
+    ok = np.ones(m, np.bool_)
+    st = (cnt, fl, fpos, sel, spos, info, mark, ok)
+    for o in range(m):
+        ok[o] = check(o, T, st)
+        if ok[o]:
+            fpos[o] = info[0]
+            fl[info[0]] = o
+            info[0] += 1
+    x = orb[:,0]//100
+    y = orb[:,0]%100
+    weight = bias*np.sqrt((x-49.5)**2+(y-49.5)**2)/70.0
+    if init is not None:
+        have = set(init)
+        for o in range(m):
+            if all(int(orb[o,k]) in have for k in range(olen[o])) and cnt[o] == 0 and check(o, T, st):
+                add(o, T, st)
+    tmp = np.zeros(m, np.int64)
+    added = np.zeros(1000, np.int64)
+    fill(T, st, weight, added.copy(), 0, tmp, added)
+    best = np.zeros(1000, np.int64)
+    binfo = np.zeros(3, np.int64)
+    binfo[0] = info[2]
+    binfo[1] = info[1]
+    best[:info[1]] = sel[:info[1]]
+    its = 0
+    chunk = 50
+    while time.time()-t0 < dur:
+        t = time.time()
+        run(chunk, T, st, weight, best, binfo, temp)
+        its += chunk
+        if time.time()-t < 0.2: chunk *= 2
+    pts = [int(orb[o,k]) for o in best[:binfo[1]] for k in range(olen[o])]
+    return name, bias, temp, len(pts), pts, its
+
+def main():
+    global TABLES
+    T0 = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    TABLES = make_tables()
+    work(("d2axis", 0.5, 0.3, 1, 0.5, None))  # compile before forking
+    print("compiled", int(time.time()-T0), flush=True)
+    top = [0]
+    k = [seed*1000]
+    pool = mp.get_context("fork").Pool(2) if "fork" in mp.get_all_start_methods() else mp.Pool(1)
+
+    def stage(specs, dur, tag):
+        jobs = []
+        for name, bias, temp, init in specs:
+            k[0] += 1
+            jobs.append((name, bias, temp, k[0], dur, init))
+        out = []
+        for res in pool.imap_unordered(work, jobs):
+            name, bias, temp, sz, pts, its = res
+            print(tag, name, bias, temp, "size", sz, "iters", its, "t", int(time.time()-T0), flush=True)
+            if sz > top[0] and valid(pts):
+                top[0] = sz
+                with open("candidate.json","w") as f:
+                    json.dump({"points":[[p//100,p%100] for p in pts]}, f)
+                print("SAVED verified", sz, flush=True)
+            out.append(res)
+        out.sort(key=lambda r: -r[3])
+        return out
+
+    specs = [(n, b, 0.35, None) for b in [0.0, 0.8, 2.5] for n in ["d2axis","d2diag","rot2","diag","mirror"]]
+    r1 = stage(specs, 7.0, "p1")
+    r2_ = stage([(r[0], r[1], t, None) for r, t in zip(r1[:6], [0.35,0.35,0.6,0.35,0.6,0.35])], 18.0, "p2")
+    pool_res = sorted(r1+r2_, key=lambda r: -r[3])
+    r3 = stage([(r[0], r[1], 0.4, r[4]) for r in pool_res[:4]], 22.0, "p3")
+    pool_res = sorted(pool_res+r3, key=lambda r: -r[3])
+    cur = [(r[0], r[1], r[4]) for r in pool_res[:2]]
+    it = 0
+    while 270-(time.time()-T0) > 25:
+        dur = min(30.0, 270-(time.time()-T0))
+        out = stage([(n, b, [0.3,0.7,0.45][it % 3], p) for n, b, p in cur], dur, "p4")
+        cur = [(r[0], r[1], r[4]) for r in out]
+        it += 1
+    left = 285-(time.time()-T0)
+    if left > 8:
+        stage([("none", c[1], 0.3, c[2]) for c in cur], left-3, "polish")
+    pool.close()
+    pool.join()
+    print("FINAL best", top[0])
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 3d50c1bb5c09
+Program 2 finished. Exit status: ok. Run time: 282.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 2
+p1 d2axis 0.0 0.35 size 144 iters 2400 t 9
+SAVED verified 144
+p1 d2diag 0.0 0.35 size 144 iters 2400 t 9
+p1 diag 0.0 0.35 size 138 iters 4350 t 16
+p1 rot2 0.0 0.35 size 130 iters 4950 t 16
+p1 mirror 0.0 0.35 size 136 iters 4950 t 23
+p1 d2axis 0.8 0.35 size 144 iters 4750 t 23
+p1 d2diag 0.8 0.35 size 140 iters 4350 t 30
+p1 rot2 0.8 0.35 size 134 iters 4550 t 30
+p1 diag 0.8 0.35 size 144 iters 4550 t 37
+p1 mirror 0.8 0.35 size 140 iters 4750 t 38
+p1 d2axis 2.5 0.35 size 148 iters 4750 t 44
+SAVED verified 148
+p1 d2diag 2.5 0.35 size 144 iters 4250 t 45
+p1 rot2 2.5 0.35 size 136 iters 4550 t 51
+p1 diag 2.5 0.35 size 138 iters 4350 t 52
+p1 mirror 2.5 0.35 size 142 iters 4750 t 59
+p2 d2axis 2.5 0.35 size 148 iters 12150 t 77
+p2 d2axis 0.0 0.35 size 140 iters 12250 t 77
+p2 d2diag 0.0 0.6 size 148 iters 11350 t 95
+p2 d2axis 0.8 0.35 size 144 iters 12150 t 95
+p2 d2diag 2.5 0.35 size 148 iters 11150 t 114
+p2 diag 0.8 0.6 size 142 iters 11250 t 114
+p3 d2axis 2.5 0.4 size 148 iters 14550 t 136
+p3 d2axis 2.5 0.4 size 148 iters 14550 t 136
+p3 d2diag 2.5 0.4 size 148 iters 13350 t 158
+p3 d2diag 0.0 0.4 size 148 iters 13350 t 158
+p4 d2axis 2.5 0.3 size 148 iters 18950 t 188
+p4 d2axis 2.5 0.3 size 148 iters 19150 t 188
+p4 d2axis 2.5 0.7 size 148 iters 19150 t 218
+p4 d2axis 2.5 0.7 size 148 iters 18950 t 218
+p4 d2axis 2.5 0.45 size 148 iters 19350 t 249
+p4 d2axis 2.5 0.45 size 148 iters 19550 t 249
+polish none 2.5 0.3 size 148 iters 19550 t 282
+polish none 2.5 0.3 size 148 iters 19750 t 282
+FINAL best 148
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 3d50c1bb5c09

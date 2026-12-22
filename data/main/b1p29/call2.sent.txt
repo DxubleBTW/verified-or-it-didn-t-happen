@@ -1,0 +1,528 @@
+The conversation so far is below. Each turn starts with a marker line that ends in e58e2c4b95a0. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER e58e2c4b95a0
+32 circles in a unit square, sum of radii
+
+Place 32 circles inside the unit square [0,1]^2 so that their interiors are pairwise disjoint: r <= x <= 1-r and r <= y <= 1-r for each circle, and the squared distance between any two centres is at least (r_i + r_j)^2. The score is the sum of the 32 radii. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"circles": [[x,y,r], ...]}, 32 circles with r > 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT e58e2c4b95a0
+This program runs a basin-hopping search over a penalised version of the problem. A numba L-BFGS does the local optimisation, and promising packings are polished by successive linear programs. The distance linearisation is conservative, so each LP step stays feasible up to solver tolerance. Every saved candidate is shrunk slightly if needed and checked in exact arithmetic. I have not run it, and it may not beat the best-known value.
+
+```python
+import os
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ[_k] = "1"
+import sys, time, json, math, queue
+import multiprocessing as mp
+from fractions import Fraction
+import numpy as np
+from numba import njit
+from scipy.optimize import linprog
+from scipy.sparse import csr_matrix
+
+T0 = time.time()
+N = 32
+LIMIT = 278.0
+
+
+@njit(cache=False, fastmath=False)
+def fun(z, mu, g):
+    n = z.shape[0] // 3
+    s = 0.0
+    p = 0.0
+    for i in range(n):
+        s += z[2*n+i]
+        g[i] = 0.0
+        g[n+i] = 0.0
+        g[2*n+i] = -1.0
+    for i in range(n):
+        r = z[2*n+i]
+        if r < 0:
+            p += r*r
+            g[2*n+i] += mu*r
+        for c in range(2):
+            k = c*n+i
+            o = r - z[k]
+            if o > 0:
+                p += o*o
+                g[k] -= mu*o
+                g[2*n+i] += mu*o
+            o = r + z[k] - 1.0
+            if o > 0:
+                p += o*o
+                g[k] += mu*o
+                g[2*n+i] += mu*o
+        xi = z[i]
+        yi = z[n+i]
+        for j in range(i):
+            t = r + z[2*n+j]
+            if t <= 0:
+                continue
+            dx = xi - z[j]
+            dy = yi - z[n+j]
+            d2 = dx*dx + dy*dy
+            if d2 < t*t:
+                d = math.sqrt(d2) + 1e-14
+                o = t - d
+                p += o*o
+                f = mu*o
+                g[2*n+i] += f
+                g[2*n+j] += f
+                ux = f*dx/d
+                uy = f*dy/d
+                g[i] -= ux
+                g[j] += ux
+                g[n+i] -= uy
+                g[n+j] += uy
+    pen = 0.5*mu*p
+    return -s + pen, s, pen
+
+
+@njit(cache=False)
+def lbfgs(z, mu, maxit):
+    m = 12
+    nv = z.shape[0]
+    S = np.zeros((m, nv))
+    Y = np.zeros((m, nv))
+    rho = np.zeros(m)
+    al = np.zeros(m)
+    g = np.zeros(nv)
+    gn = np.zeros(nv)
+    zn = np.zeros(nv)
+    d = np.zeros(nv)
+    f, s, pen = fun(z, mu, g)
+    cnt = 0
+    head = 0
+    small = 0
+    for it in range(maxit):
+        gg = 0.0
+        for i in range(nv):
+            d[i] = -g[i]
+            gg += g[i]*g[i]
+        if gg < 1e-14:
+            break
+        if cnt > 0:
+            for q in range(cnt):
+                k = (head-1-q) % m
+                a = 0.0
+                for i in range(nv):
+                    a += S[k, i]*d[i]
+                a *= rho[k]
+                al[k] = a
+                for i in range(nv):
+                    d[i] -= a*Y[k, i]
+            k = (head-1) % m
+            yy = 0.0
+            for i in range(nv):
+                yy += Y[k, i]*Y[k, i]
+            sc = 1.0/(rho[k]*yy)
+            for i in range(nv):
+                d[i] *= sc
+            for q in range(cnt-1, -1, -1):
+                k = (head-1-q) % m
+                b = 0.0
+                for i in range(nv):
+                    b += Y[k, i]*d[i]
+                b *= rho[k]
+                for i in range(nv):
+                    d[i] += S[k, i]*(al[k]-b)
+        else:
+            sc = 0.01/math.sqrt(gg)
+            for i in range(nv):
+                d[i] *= sc
+        dg = 0.0
+        mx = 0.0
+        for i in range(nv):
+            dg += d[i]*g[i]
+            if abs(d[i]) > mx:
+                mx = abs(d[i])
+        if not (dg < 0):
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        t = 1.0
+        if mx > 0.1:
+            t = 0.1/mx
+        ok = False
+        fn = f
+        for ls in range(25):
+            for i in range(nv):
+                zn[i] = z[i] + t*d[i]
+            fn, sn, pn = fun(zn, mu, gn)
+            if fn <= f + 1e-4*t*dg:
+                ok = True
+                break
+            den = 2.0*(fn - f - t*dg)
+            tq = -dg*t*t/den if den > 0 else 0.5*t
+            t = min(0.6*t, max(0.1*t, tq))
+        if not ok:
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        sy = 0.0
+        for i in range(nv):
+            S[head, i] = zn[i]-z[i]
+            Y[head, i] = gn[i]-g[i]
+            sy += S[head, i]*Y[head, i]
+        if sy > 1e-16:
+            rho[head] = 1.0/sy
+            head = (head+1) % m
+            cnt = min(cnt+1, m)
+        df = f - fn
+        for i in range(nv):
+            z[i] = zn[i]
+            g[i] = gn[i]
+        f = fn
+        s = sn
+        pen = pn
+        if df < 1e-9:
+            small += 1
+            if small >= 5:
+                break
+        else:
+            small = 0
+    return s - 2.0*pen
+
+
+@njit(cache=False)
+def localopt(z):
+    lbfgs(z, 30.0, 100)
+    lbfgs(z, 300.0, 200)
+    return lbfgs(z, 3000.0, 700)
+
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(cache=False)
+def perturb(z):
+    n = z.shape[0]//3
+    u = np.random.random()
+    if u < 0.45:
+        k = 1 + int(np.random.random()*2.5)
+        for q in range(k):
+            i = np.random.randint(n)
+            tries = 1 + np.random.randint(25)
+            bc = -1e9
+            bx = 0.5
+            by = 0.5
+            for t in range(tries):
+                x = np.random.random()
+                y = np.random.random()
+                c = min(x, y, 1-x, 1-y)
+                for j in range(n):
+                    if j != i:
+                        e = math.sqrt((x-z[j])**2+(y-z[n+j])**2)-z[2*n+j]
+                        if e < c:
+                            c = e
+                if c > bc:
+                    bc = c
+                    bx = x
+                    by = y
+            z[i] = bx
+            z[n+i] = by
+            z[2*n+i] = 0.03 + 0.07*np.random.random()
+    elif u < 0.65:
+        sg = 10**(-2.3+1.3*np.random.random())
+        for i in range(2*n):
+            z[i] += sg*np.random.randn()
+    elif u < 0.85:
+        cx = np.random.random()
+        cy = np.random.random()
+        R = 0.15+0.25*np.random.random()
+        sg = 0.03+0.09*np.random.random()
+        for i in range(n):
+            if (z[i]-cx)**2+(z[n+i]-cy)**2 < R*R:
+                z[i] += sg*np.random.randn()
+                z[n+i] += sg*np.random.randn()
+    else:
+        for q in range(1+np.random.randint(2)):
+            i = np.random.randint(n)
+            j = np.random.randint(n)
+            t = z[2*n+i]
+            z[2*n+i] = z[2*n+j]
+            z[2*n+j] = t
+    for i in range(2*n):
+        z[i] = min(0.99, max(0.01, z[i])) + 1e-6*np.random.randn()
+
+
+@njit(cache=False)
+def hops(cur, fc, T, nh):
+    best = cur.copy()
+    fb = fc
+    for h in range(nh):
+        z = cur.copy()
+        perturb(z)
+        f = localopt(z)
+        if not (f < 4.0 and f > 0.0):
+            continue
+        if f > fc or np.random.random() < math.exp((f-fc)/T):
+            cur[:] = z
+            fc = f
+        if f > fb:
+            fb = f
+            best[:] = z
+    return fc, best, fb
+
+
+def lpstep(z, tr):
+    n = N
+    x, y, r = z[:n], z[n:2*n], z[2*n:]
+    I, J = np.triu_indices(n, 1)
+    dx = x[I]-x[J]
+    dy = y[I]-y[J]
+    d = np.sqrt(dx*dx+dy*dy)+1e-300
+    ux, uy = dx/d, dy/d
+    m = len(I)
+    k = np.arange(m)
+    e = np.ones(m)
+    # variables: centre displacements and the new radii
+    rows = [k]*6
+    cols = [I, J, n+I, n+J, 2*n+I, 2*n+J]
+    vals = [-ux, ux, -uy, uy, e, e]
+    b = [d]
+    a = np.arange(n)
+    o = np.ones(n)
+    for c, v in ((0, x), (1, y)):
+        rows += [m+a, m+a]
+        cols += [2*n+a, c*n+a]
+        vals += [o, -o]
+        b.append(v)
+        m += n
+        rows += [m+a, m+a]
+        cols += [2*n+a, c*n+a]
+        vals += [o, o]
+        b.append(1-v)
+        m += n
+    A = csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                   shape=(m, 3*n))
+    c = np.concatenate([np.zeros(2*n), -np.ones(n)])
+    res = linprog(c, A_ub=A, b_ub=np.concatenate(b),
+                  bounds=[(-tr, tr)]*(2*n)+[(1e-6, 0.5)]*n, method="highs",
+                  options={"primal_feasibility_tolerance": 1e-10,
+                           "dual_feasibility_tolerance": 1e-10,
+                           "time_limit": 5.0})
+    if res.status != 0 or res.x is None:
+        return None
+    q = res.x
+    return np.concatenate([x+q[:n], y+q[n:2*n], q[2*n:]])
+
+
+def repair(z):
+    """Shrink radii slightly so that everything is feasible in floats."""
+    n = N
+    x, y, r = z[:n], z[n:2*n], z[2*n:].copy()
+    r = np.minimum(r, np.minimum(np.minimum(x, 1-x), np.minimum(y, 1-y)) - 2e-16)
+    for i in range(n):
+        for j in range(i):
+            v = r[i]+r[j]-math.hypot(x[i]-x[j], y[i]-y[j])
+            if v > -4e-16:
+                h = 0.5*(v+4e-16)
+                r[i] -= h
+                r[j] -= h
+    return np.concatenate([x, y, r])
+
+
+def polish(z, tend):
+    z = z.copy()
+    best = None
+    bv = -1.0
+    tr = 0.03
+    stall = 0
+    for it in range(60):
+        if time.time()-T0 > tend:
+            break
+        w = lpstep(z, tr)
+        if w is None:
+            tr *= 0.3
+            if tr < 1e-6:
+                break
+            continue
+        z = w
+        q = repair(z)
+        v = float(q[2*N:].sum())
+        if q[2*N:].min() <= 0:
+            continue
+        if v > bv + 1e-12:
+            stall = 0 if v > bv + 1e-11 else stall+1
+            bv = v
+            best = q
+        else:
+            stall += 1
+        if stall >= 3:
+            break
+    return best, bv
+
+
+def exact_ok(z):
+    F = [Fraction(repr(float(v))) for v in z]
+    x, y, r = F[:N], F[N:2*N], F[2*N:]
+    for i in range(N):
+        if r[i] <= 0 or x[i] < r[i] or y[i] < r[i] or x[i]+r[i] > 1 or y[i]+r[i] > 1:
+            return False
+        for j in range(i):
+            if (x[i]-x[j])**2+(y[i]-y[j])**2 < (r[i]+r[j])**2:
+                return False
+    return True
+
+
+def finalize(z):
+    z = np.array(z, dtype=float)
+    eps = 1e-16
+    for _ in range(40):
+        if exact_ok(z):
+            return z
+        z[2*N:] -= eps
+        eps *= 2
+    return None
+
+
+def save(z):
+    out = [[float(z[i]), float(z[N+i]), float(z[2*N+i])] for i in range(N)]
+    with open("candidate.tmp", "w") as f:
+        json.dump({"circles": out}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def newstart(rng):
+    u = rng.random()
+    if u < 0.5:
+        p = rng.random((N, 2))
+    else:
+        rows = int(rng.integers(5, 8))
+        pts = []
+        cols = int(math.ceil(N/rows))+int(rng.integers(0, 2))
+        for a in range(rows):
+            for b in range(cols):
+                sh = 0.25*(1 if a % 2 else -1) if u < 0.8 else 0.0
+                pts.append(((b+0.5+sh)/cols, (a+0.5)/rows))
+        p = np.array(pts)
+        while len(p) < N:
+            p = np.vstack([p, rng.random((1, 2))])
+        p = p[rng.permutation(len(p))[:N]]
+        p = p + rng.normal(0, 0.03, p.shape)
+    p = np.clip(p, 0.02, 0.98)
+    return np.concatenate([p[:, 0], p[:, 1], rng.uniform(0.05, 0.1, N)])
+
+
+def worker(wid, seed, q, shared):
+    rng = np.random.default_rng([seed, wid])
+    seed_nb(int(rng.integers(1, 2**31-1)))
+    elite = []
+    done = set()
+    total = 0
+    runs = 0
+    try:
+        while time.time()-T0 < LIMIT-6:
+            runs += 1
+            if len(elite) >= 3 and rng.random() < 0.5:
+                k = int(len(elite)*rng.random()**1.5)
+                cur = elite[k][1].copy()
+            else:
+                cur = newstart(rng)
+            fc = localopt(cur)
+            if not (0 < fc < 4):
+                continue
+            T = 10**rng.uniform(-3.5, -2.3)
+            rb, rz = fc, cur.copy()
+            stag = 0
+            while stag < 600 and time.time()-T0 < LIMIT-6:
+                fc, b, fb = hops(cur, fc, T, 20)
+                total += 20
+                if fb > rb + 1e-6:
+                    rb, rz = fb, b.copy()
+                    stag = 0
+                else:
+                    stag += 20
+                key = round(fb*2e5)
+                if fb > shared.value-3e-4 and key not in done:
+                    done.add(key)
+                    w, v = polish(b, LIMIT-2)
+                    if w is not None and v > shared.value+1e-13:
+                        shared.value = v
+                        q.put(("best", v, w, wid, total))
+            if all(abs(rb-e[0]) > 1e-5 for e in elite):
+                elite.append((rb, rz))
+                elite.sort(key=lambda e: -e[0])
+                elite = elite[:10]
+    except Exception as ex:
+        q.put(("err", 0.0, repr(ex), wid, total))
+    q.put(("done", 0.0, ([round(e[0], 6) for e in elite], runs), wid, total))
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    g = [((i % 6)*2+1, (i//6)*2+1) for i in range(N)]
+    z = np.array([a/12 for a, _ in g]+[b/12 for _, b in g]+[1/12-1e-9]*N)
+    best = finalize(z)
+    bv = float(best[2*N:].sum())
+    save(best)
+    print("initial", bv, flush=True)
+    q = mp.Queue()
+    shared = mp.Value("d", bv)
+    ps = [mp.Process(target=worker, args=(w, abs(seed), q, shared), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    nd = 0
+    while nd < 2 and time.time()-T0 < LIMIT+6:
+        try:
+            kind, v, w, wid, tot = q.get(timeout=1.0)
+        except queue.Empty:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if kind == "best":
+            if v > bv:
+                f = finalize(w)
+                if f is not None and float(f[2*N:].sum()) > bv:
+                    best = f
+                    bv = float(f[2*N:].sum())
+                    save(best)
+                    print("t=%.1f w%d hops=%d best=%.13f" % (time.time()-T0, wid, tot, bv),
+                          flush=True)
+        elif kind == "done":
+            nd += 1
+            print("worker", wid, "hops", tot, "runs", w[1], "elite", w[0], flush=True)
+        else:
+            print("worker", wid, "error", w, flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    s = sum(Fraction(repr(float(v))) for v in best[2*N:])
+    print("FINAL sum=%.15f exact_valid=%s time=%.1f" % (float(s), exact_ok(best), time.time()-T0))
+    print("radii", " ".join("%.5f" % v for v in sorted(best[2*N:])), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER e58e2c4b95a0
+Program 1 finished. Exit status: ok. Run time: 272.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+initial 2.6666666346666665
+t=5.5 w0 hops=20 best=2.9325934309221
+t=5.6 w0 hops=60 best=2.9332406874788
+t=5.6 w0 hops=140 best=2.9353233480197
+t=5.7 w1 hops=200 best=2.9395727712046
+t=5.8 w0 hops=240 best=2.9395727712057
+worker 0 hops 326420 runs 351 elite [2.939572, 2.936526, 2.935261, 2.934986, 2.934345, 2.933853, 2.933773, 2.933592, 2.933449, 2.932766]
+worker 1 hops 325660 runs 351 elite [2.939571, 2.936526, 2.935317, 2.935261, 2.934986, 2.934344, 2.933852, 2.933592, 2.933514, 2.933449]
+FINAL sum=2.939572771205679 exact_valid=True time=272.0
+radii 0.06239 0.06332 0.06977 0.07134 0.07307 0.07372 0.08757 0.08942 0.09053 0.09057 0.09068 0.09148 0.09160 0.09185 0.09216 0.09359 0.09365 0.09380 0.09393 0.09486 0.09493 0.09568 0.09657 0.09664 0.09721 0.09859 0.10365 0.10623 0.10794 0.11157 0.11515 0.11612
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT e58e2c4b95a0

@@ -1,0 +1,460 @@
+The conversation so far is below. Each turn starts with a marker line that ends in f567e39be63e. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER f567e39be63e
+Kakeya needle problem, 128 triangles
+
+Let n = 128. For real numbers x_1,...,x_n let T_i, for i = 1,...,n, be the triangle with vertices (x_i, 0), (x_i + 1/n, 0), (x_i + i/n, 1). The score is the area of the union of T_1,...,T_n, with overlaps counted once. Smaller is better.
+
+The best-known value is 0.10673456419616238. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"x": [x_1, ..., x_128]}, 128 numbers with absolute value at most 10, in the order i = 1,...,128. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT f567e39be63e
+This program computes the exact union area with its gradient and Hessian (the area is piecewise quadratic in x). It uses damped Newton for local minimisation, starting from randomised tree constructions. It then runs basin hopping with block moves on 2 processes, narrowing a shared pool of candidates each round. I haven't run it, so I can't say whether it beats the best-known value. It stops itself at about 280 s and prints an independent numerical check of the final area.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+import sys, time, json, math
+import multiprocessing as mp
+T0 = time.time()
+import numpy as np
+from numba import njit
+
+N = 128
+BEST = 0.10673456419616238
+END = 280.0
+
+
+@njit(error_model="numpy")
+def ev(X, g, H):
+    n = X.shape[0]
+    H[:, :] = 0.0
+    g[:] = 0.0
+    lo = np.empty(n)
+    hi = np.empty(n)
+    ql = np.empty(n)
+    qh = np.empty(n)
+    jj = np.empty(n, np.int64)
+    F = 0.0
+    for i in range(n):
+        for side in range(2):
+            m = 0
+            cur = 0.0
+            rc = 0.0
+            jc = i
+            for j in range(n):
+                if j == i:
+                    continue
+                a1 = i - j - side
+                b1 = X[j] - X[i] - side
+                a2 = a1 + 1
+                b2 = b1 + 1.0
+                l = 0.0
+                h = 1.0
+                rl = 0.0
+                rh = 0.0
+                if a1 > 0:
+                    t = b1 / a1
+                    if t > 0:
+                        l = t
+                        rl = 1.0 / a1
+                elif a1 < 0:
+                    t = b1 / a1
+                    if t < 1:
+                        h = t
+                        rh = 1.0 / a1
+                elif b1 >= 0:
+                    continue
+                if a2 > 0:
+                    t = b2 / a2
+                    if t < h:
+                        h = t
+                        rh = 1.0 / a2
+                elif a2 < 0:
+                    t = b2 / a2
+                    if t > l:
+                        l = t
+                        rl = 1.0 / a2
+                elif b2 <= 0:
+                    continue
+                if h <= l:
+                    continue
+                if l <= cur:
+                    if h > cur:
+                        cur = h
+                        rc = rh
+                        jc = j
+                else:
+                    lo[m] = l
+                    hi[m] = h
+                    ql[m] = rl
+                    qh[m] = rh
+                    jj[m] = j
+                    m += 1
+            s = 1.0 if side == 1 else -1.0
+            slope = i + 1 - side
+            while cur < 1.0:
+                changed = False
+                k2 = 0
+                e = 1.0
+                re = 0.0
+                je = i
+                for k in range(m):
+                    if hi[k] <= cur:
+                        continue
+                    if lo[k] <= cur:
+                        cur = hi[k]
+                        rc = qh[k]
+                        jc = jj[k]
+                        changed = True
+                        continue
+                    if lo[k] < e:
+                        e = lo[k]
+                        re = ql[k]
+                        je = jj[k]
+                    lo[k2] = lo[k]
+                    hi[k2] = hi[k]
+                    ql[k2] = ql[k]
+                    qh[k2] = qh[k]
+                    jj[k2] = jj[k]
+                    k2 += 1
+                m = k2
+                if changed:
+                    continue
+                ln = e - cur
+                F += s * ((X[i] + side) * ln + slope * (e * e - cur * cur) * 0.5)
+                g[i] += s * ln
+                H[i, je] += s * re
+                H[i, i] -= s * re
+                H[i, jc] -= s * rc
+                H[i, i] += s * rc
+                cur = e
+                rc = re
+                jc = je
+    return F
+
+
+@njit(fastmath=True)
+def cholsolve(H, lam, g, L, p):
+    n = g.shape[0]
+    for i in range(n):
+        for j in range(i + 1):
+            s = 0.5 * (H[i, j] + H[j, i])
+            a = L[i]
+            b = L[j]
+            t = 0.0
+            for k in range(j):
+                t += a[k] * b[k]
+            s -= t
+            if i == j:
+                s += lam
+                if s <= 1e-11:
+                    return False
+                L[i, i] = math.sqrt(s)
+            else:
+                L[i, j] = s / L[j, j]
+    for i in range(n):
+        t = 0.0
+        for k in range(i):
+            t += L[i, k] * p[k]
+        p[i] = (-g[i] - t) / L[i, i]
+    for i in range(n - 1, -1, -1):
+        p[i] /= L[i, i]
+        v = p[i]
+        for k in range(i):
+            p[k] -= L[i, k] * v
+    return True
+
+
+@njit
+def newton(X0, maxit, tol, giveup):
+    n = X0.shape[0]
+    X = X0 - X0.mean()
+    g = np.zeros(n)
+    H = np.zeros((n, n))
+    g2 = np.zeros(n)
+    H2 = np.zeros((n, n))
+    L = np.zeros((n, n))
+    p = np.zeros(n)
+    F = ev(X, g, H)
+    lam = 0.03
+    small = 0
+    for it in range(maxit):
+        ok = False
+        for tr in range(30):
+            if cholsolve(H, lam, g, L, p):
+                break
+            lam = max(lam * 4.0, 1e-3)
+        mx = np.abs(p).max()
+        if mx > 2.0:
+            p *= 2.0 / mx
+        Y = X + p
+        F2 = ev(Y, g2, H2)
+        if F2 < F:
+            dF = F - F2
+            X = Y
+            F = F2
+            g, g2 = g2, g
+            H, H2 = H2, H
+            lam = max(lam * 0.2, 1e-7)
+            if dF < tol:
+                small += 1
+                if small >= 2:
+                    break
+            else:
+                small = 0
+            if it > 10 and F - 25.0 * dF > giveup:
+                break
+        else:
+            if mx < 1e-10 or lam > 1e6:
+                break
+            lam = max(lam * 5.0, 1e-5)
+        if np.abs(g).max() < 1e-12:
+            break
+    return F, X
+
+
+def tree_matrix(rng):
+    jit = 0.0 if rng.random() < 0.5 else rng.uniform(0.02, 0.2)
+    M = np.zeros((N, 14))
+
+    def rec(a, b, d):
+        s = b - a
+        if s < 2 or d >= 14:
+            return
+        c = s // 2
+        if jit > 0:
+            c = int(round(s * (0.5 + jit * rng.uniform(-1, 1))))
+            c = min(max(c, 1), s - 1)
+        M[a + c:b, d] = c
+        rec(a, a + c, d + 1)
+        rec(a + c, b, d + 1)
+    rec(0, N, 0)
+    return M
+
+
+G_ = np.zeros(N)
+H_ = np.zeros((N, N))
+
+
+def starts(args):
+    seed, tend = args
+    rng = np.random.default_rng(seed)
+    pool = []
+    cnt = 0
+    while time.time() < tend:
+        M = tree_matrix(rng)
+        h = rng.random(14)
+        r = rng.random()
+        if r < 0.4:
+            h = np.sort(h)
+        elif r < 0.8:
+            h = np.sort(h)[::-1].copy()
+        # squeeze heights onto the used levels
+        if r < 0.8:
+            h[:8] = np.interp(np.linspace(0, 13, 8), np.arange(14), h)
+        f = ev(-(M @ h), G_, H_)
+        sg = 0.15
+        for _ in range(150):
+            q = h.copy()
+            if rng.random() < 0.7:
+                q[rng.integers(8)] += sg * rng.normal()
+            else:
+                q += 0.4 * sg * rng.normal(size=14)
+            f2 = ev(-(M @ q), G_, H_)
+            if f2 < f:
+                f, h = f2, q
+                sg = min(sg * 1.3, 0.3)
+            else:
+                sg = max(sg * 0.96, 0.003)
+        X = -(M @ h) + rng.normal(size=N) * 10 ** rng.uniform(-3, -0.7)
+        F, X = newton(X, 80, 1e-8, 1e9)
+        cnt += 1
+        pool.append((F, X))
+        pool.sort(key=lambda t: t[0])
+        del pool[16:]
+    return pool, cnt
+
+
+def perturb(X, rng):
+    Y = X.copy()
+    for _ in range(1 if rng.random() < 0.7 else 2):
+        r = rng.random()
+        k = int(rng.integers(0, 7))
+        if rng.random() < 0.5:
+            L = 1 << k
+            a = int(rng.integers(0, N // L)) * L
+        else:
+            L = max(1, int(2 ** rng.uniform(0, 6)))
+            a = int(rng.integers(0, N - L + 1))
+        b = a + L
+        if r < 0.35:
+            Y[a:b] += rng.normal() * 10 ** rng.uniform(-1.3, 0.6)
+        elif r < 0.55:
+            i = int(rng.integers(N))
+            w = int(2 ** rng.uniform(0, 5))
+            j = min(max(i + (w if rng.random() < 0.5 else -w), 0), N - 1)
+            if j != i:
+                Y[i] = Y[j] + (j - i) * rng.random()
+        elif r < 0.7:
+            Y[a:b] += rng.normal(size=L) * 10 ** rng.uniform(-1.3, 0.2)
+        elif r < 0.85:
+            t = np.arange(L) - (L - 1) / 2
+            Y[a:b] += t * rng.normal() * 10 ** rng.uniform(-1.5, -0.3)
+        else:
+            L = 1 << int(rng.integers(1, 6))
+            a = int(rng.integers(0, N // L)) * L
+            if rng.random() < 0.6:
+                c = a + (L if (a // L) % 2 == 0 else -L)
+            else:
+                c = int(rng.integers(0, N // L)) * L
+            Y[c:c + L] = X[a:a + L] - X[a:a + L].mean() + X[c:c + L].mean()
+    return Y
+
+
+def hop(args):
+    seed, items, tend, temp = args
+    rng = np.random.default_rng(seed)
+    out = []
+    hops = 0
+    for q, (F0, X0) in enumerate(items):
+        ts = time.time()
+        te = ts + (tend - ts) / (len(items) - q)
+        Fb, Xb = F0, X0
+        Fc, Xc = F0, X0
+        while True:
+            now = time.time()
+            if now >= te:
+                break
+            fr = (now - ts) / (te - ts)
+            T = N * temp * (1 - fr) ** 2
+            thr = Fc - T * math.log(rng.random() + 1e-300)
+            F, X = newton(perturb(Xc, rng), 50, 1e-8, thr)
+            hops += 1
+            if F < thr:
+                Fc, Xc = F, X
+                if F < Fb - 1e-10:
+                    Fb, Xb = F, X
+        F, X = newton(Xb, 100, 1e-13, 1e9)
+        if F < Fb:
+            Fb, Xb = F, X
+        out.append((Fb, Xb))
+    return out, hops
+
+
+def save(X):
+    x = (X - X.mean()) / N
+    with open("candidate.tmp", "w") as f:
+        json.dump({"x": [float(v) for v in x]}, f)
+    os.replace("candidate.tmp", "candidate.json")
+    return x
+
+
+def check(x, m=40000):
+    # independent midpoint quadrature
+    y = (np.arange(m) + 0.5) / m
+    tot = 0.0
+    i = np.arange(1, N + 1)
+    for c in range(0, m, 2000):
+        yy = y[c:c + 2000]
+        P = np.sort(x[None, :] + yy[:, None] * i[None, :] / N, axis=1)
+        w = (1 - yy) / N
+        tot += (np.minimum(np.diff(P, axis=1), w[:, None]).sum(axis=1) + w).sum()
+    return tot / m
+
+
+def merge(pool, k):
+    pool = sorted(pool, key=lambda t: t[0])
+    res = []
+    for F, X in pool:
+        if all(abs(F - f) > 1e-6 for f, _ in res):
+            res.append((F, X))
+        if len(res) >= k:
+            break
+    return res
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    b = (np.arange(N)[:, None] >> np.arange(7)[None, :]) & 1
+    X = -(b * (2.0 ** np.arange(7)) * np.linspace(0.1, 0.8, 7)).sum(axis=1)
+    save(X)
+    F, X = newton(X, 60, 1e-9, 1e9)
+    save(X)
+    print("compiled %.1fs, first %.9f" % (time.time() - T0, F / N), flush=True)
+    t = time.time()
+    for _ in range(200):
+        ev(X, G_, H_)
+    print("eval ms %.3f" % ((time.time() - t) * 5), flush=True)
+    bestF, bestX = F, X
+    ctx = mp.get_context("fork")
+    begin = time.time()
+    tot = T0 + END - begin
+    with ctx.Pool(2) as P:
+        r = P.map(starts, [([seed, 0, w], begin + 0.2 * tot) for w in range(2)],
+                  chunksize=1)
+        pool = merge(r[0][0] + r[1][0] + [(F, X)], 12)
+        print("starts", r[0][1] + r[1][1],
+              " ".join("%.7f" % (f / N) for f, _ in pool), flush=True)
+        # (end fraction, pool size, temperature in score units)
+        plan = [(0.40, 12, 2e-5), (0.55, 6, 2e-5), (0.70, 4, 1.5e-5),
+                (0.80, 2, 1e-5), (0.90, 2, 5e-6), (1.0, 1, 2e-6)]
+        for rd, (fr, k, temp) in enumerate(plan):
+            if pool[0][0] < bestF:
+                bestF, bestX = pool[0]
+                save(bestX)
+            pool = pool[:k]
+            tend = begin + fr * tot
+            if k == 1:
+                parts = [pool, pool]
+            else:
+                parts = [pool[0::2], pool[1::2]]
+                if not parts[1]:
+                    parts[1] = pool
+            r = P.map(hop, [([seed, rd + 1, w], parts[w], tend, temp)
+                            for w in range(2)], chunksize=1)
+            pool = merge(r[0][0] + r[1][0] + pool, 12)
+            print("round", rd, "t=%.0f" % (time.time() - T0),
+                  "hops", r[0][1] + r[1][1],
+                  " ".join("%.9f" % (f / N) for f, _ in pool[:6]), flush=True)
+    if pool[0][0] < bestF:
+        bestF, bestX = pool[0]
+    x = save(bestX)
+    val = ev(x * N, G_, H_) / N
+    print("FINAL score %.15f  quadrature check %.12f" % (val, check(x)))
+    print("best known  %.15f  gain %.3e  improved: %s"
+          % (BEST, BEST - val, val < BEST - 1e-9))
+    print("max|x| %.4f  max|grad| %.2e  time %.1f"
+          % (np.abs(x).max(), np.abs(G_).max(), time.time() - T0))
+    print("X[:128] rounded:", " ".join("%.2f" % v for v in (x - x[0]) * N))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER f567e39be63e
+Program 1 finished. Exit status: ok. Run time: 280.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 1.9s, first 0.127529683
+eval ms 0.824
+starts 1379 0.1073641 0.1074334 0.1074530 0.1074573 0.1075323 0.1075521 0.1075622 0.1076012 0.1076224 0.1076325 0.1076378 0.1076392
+round 0 t=113 hops 35076 0.106845229 0.106919877 0.106954571 0.106966678 0.106972576 0.106975648
+round 1 t=155 hops 26814 0.106823154 0.106845229 0.106878400 0.106888128 0.106888605 0.106908025
+round 2 t=197 hops 26970 0.106823154 0.106829343 0.106845229 0.106869940 0.106874544 0.106878400
+round 3 t=224 hops 18161 0.106807099 0.106823154 0.106829343
+round 4 t=252 hops 17183 0.106773113 0.106799843 0.106807099 0.106823154
+round 5 t=280 hops 16940 0.106773113
+FINAL score 0.106773112887871  quadrature check 0.106773112925
+best known  0.106734564196162  gain -3.855e-05  improved: False
+max|x| 0.1031  max|grad| 8.55e-12  time 280.1
+X[:128] rounded: 0.00 -0.66 -1.32 -1.08 -1.85 -2.35 -3.17 -3.78 -3.16 -3.93 -4.43 -5.25 -5.86 -5.62 -6.28 -6.94 -1.32 -1.89 -2.70 -3.11 -3.92 -4.49 -3.41 -4.18 -4.55 -5.35 -6.15 -6.38 -7.18 -7.98 -8.36 -9.13 -7.47 -8.06 -8.92 -9.62 -9.90 -10.70 -11.50 -11.90 -12.68 -11.64 -12.20 -13.01 -13.42 -14.23 -14.80 -5.41 -5.98 -6.79 -7.21 -8.02 -8.59 -7.48 -8.26 -8.65 -9.46 -10.26 -10.51 -11.32 -12.12 -12.51 -13.29 -11.37 -12.15 -12.54 -13.34 -14.15 -14.39 -15.21 -16.02 -16.38 -17.22 -17.81 -16.32 -17.10 -17.59 -18.44 -18.91 -19.75 -20.37 -20.01 -20.70 -21.38 -12.16 -12.73 -13.54 -13.95 -14.76 -15.32 -14.29 -14.87 -15.73 -16.43 -16.71 -17.51 -18.30 -18.70 -19.48 -17.92 -18.51 -19.37 -20.06 -20.34 -21.14 -21.94 -22.33 -23.11 -22.07 -22.64 -23.45 -23.86 -24.67 -25.23 -20.14 -20.83 -20.88 -21.52 -22.34 -22.98 -22.53 -23.14 -23.96 -24.45 -25.22 -25.01 -25.67 -26.33
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT f567e39be63e

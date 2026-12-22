@@ -1,0 +1,1120 @@
+The conversation so far is below. Each turn starts with a marker line that ends in b85b356f9adb. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER b85b356f9adb
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT b85b356f9adb
+This program runs simulated annealing over tetrahedron-free pattern sets, with and without imposed symmetry, and alternates it with weight optimisation. It first writes Turán's 3-vertex construction, which scores 5/9, the conjectured optimum. It overwrites that file only if a candidate passes an exact check and scores higher. Beating 5/9 would disprove Turán's conjecture, so the likely outcome is no improvement.
+
+The search stops itself after about 255 seconds, with a hard cutoff at 275 seconds. The output shows how close each vertex count came to 5/9.
+
+```python
+import sys, time, json, os
+T_START = time.time()
+from fractions import Fraction
+from itertools import combinations_with_replacement
+import multiprocessing as mp
+import queue as queue_mod
+import numpy as np
+from numba import njit
+
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+WORK_END = 255.0
+HARD_END = 275.0
+BASE = 5.0 / 9.0
+
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(cache=False)
+def sa(orb, rep, W, x, steps, T0, T1, noise):
+    """Anneal over orbit indicator x (always tetrahedron-free)."""
+    m = rep.shape[0]
+    n = orb.shape[0]
+    cur = 0.0
+    for o in range(m):
+        if x[o]:
+            cur += W[o]
+    best = cur
+    bx = x.copy()
+    removed = np.empty(3 * n + 3, np.int64)
+    ratio = (T1 / T0) ** (1.0 / max(1, steps))
+    T = T0
+    trio = np.empty(3, np.int64)
+    for it in range(steps):
+        T *= ratio
+        o = np.random.randint(m)
+        if x[o]:
+            continue
+        a = rep[o, 0]
+        b = rep[o, 1]
+        c = rep[o, 2]
+        x[o] = 1
+        nr = 0
+        delta = W[o]
+        ok = True
+        limit = -T * np.log(np.random.random() + 1e-300)
+        off = np.random.randint(n)
+        for k in range(n):
+            d = k + off
+            if d >= n:
+                d -= n
+            p = orb[a, b, d]
+            if p < 0 or not x[p]:
+                continue
+            q = orb[a, c, d]
+            if q < 0 or not x[q]:
+                continue
+            r = orb[b, c, d]
+            if r < 0 or not x[r]:
+                continue
+            trio[0] = p
+            trio[1] = q
+            trio[2] = r
+            bi = -1
+            bv = 1e300
+            for j in range(3):
+                t = trio[j]
+                if t == o:
+                    continue
+                v = W[t] * (1.0 + noise * np.random.random())
+                if v < bv:
+                    bv = v
+                    bi = t
+            if bi < 0:
+                ok = False
+                break
+            x[bi] = 0
+            removed[nr] = bi
+            nr += 1
+            delta -= W[bi]
+            if -delta > limit:
+                ok = False
+                break
+        if not ok:
+            x[o] = 0
+            for j in range(nr):
+                x[removed[j]] = 1
+            continue
+        cur += delta
+        if cur > best + 1e-13:
+            best = cur
+            bx[:] = x
+    return best, bx
+
+
+@njit(cache=False)
+def fill(orb, rep, x):
+    """Greedily add every orbit that creates no tetrahedron."""
+    n = orb.shape[0]
+    for o in np.random.permutation(rep.shape[0]):
+        if x[o]:
+            continue
+        a = rep[o, 0]
+        b = rep[o, 1]
+        c = rep[o, 2]
+        x[o] = 1
+        for d in range(n):
+            p = orb[a, b, d]
+            q = orb[a, c, d]
+            r = orb[b, c, d]
+            if p >= 0 and q >= 0 and r >= 0 and x[p] and x[q] and x[r]:
+                x[o] = 0
+                break
+
+
+@njit(cache=False)
+def opt_weights(P, pin, w, iters, floor):
+    """Baum-Eagon multiplicative ascent on the simplex."""
+    n = w.shape[0]
+    f = 0.0
+    for it in range(iters + 1):
+        g = np.zeros(n)
+        f = 0.0
+        for i in range(P.shape[0]):
+            if not pin[i]:
+                continue
+            a = P[i, 0]
+            b = P[i, 1]
+            c = P[i, 2]
+            co = 3.0 if (a == b or b == c) else 6.0
+            f += co * w[a] * w[b] * w[c]
+            g[a] += co * w[b] * w[c]
+            g[b] += co * w[a] * w[c]
+            g[c] += co * w[a] * w[b]
+        if it == iters or f <= 0:
+            break
+        s = 0.0
+        ch = 0.0
+        for i in range(n):
+            nw = w[i] * g[i] / (3 * f)
+            if nw < floor:
+                nw = floor
+            ch += abs(nw - w[i])
+            w[i] = nw
+            s += nw
+        for i in range(n):
+            w[i] /= s
+        if ch < 1e-15:
+            break
+    return f
+
+
+def build(n, gens):
+    pats = [p for p in combinations_with_replacement(range(n), 3)
+            if not (p[0] == p[2])]
+    idx = {p: i for i, p in enumerate(pats)}
+    oid = [-1] * len(pats)
+    reps = []
+    for i, p in enumerate(pats):
+        if oid[i] >= 0:
+            continue
+        o = len(reps)
+        reps.append(p)
+        oid[i] = o
+        stack = [p]
+        while stack:
+            q = stack.pop()
+            for g in gens:
+                r = tuple(sorted((g[q[0]], g[q[1]], g[q[2]])))
+                j = idx[r]
+                if oid[j] < 0:
+                    oid[j] = o
+                    stack.append(r)
+    orb = -np.ones((n, n, n), np.int64)
+    for i, (a, b, c) in enumerate(pats):
+        for u, v, t in ((a, b, c), (a, c, b), (b, a, c),
+                        (b, c, a), (c, a, b), (c, b, a)):
+            orb[u, v, t] = oid[i]
+    return (np.array(pats, np.int64), np.array(oid, np.int64),
+            np.array(reps, np.int64), orb)
+
+
+def orbit_weights(P, oid, m, w):
+    co = np.where((P[:, 0] == P[:, 1]) | (P[:, 1] == P[:, 2]), 3.0, 6.0)
+    return np.bincount(oid, weights=co * w[P[:, 0]] * w[P[:, 1]] * w[P[:, 2]],
+                       minlength=m)
+
+
+def make_group(rng, mode):
+    """Return n, generator permutations, label."""
+    if mode == 'none':
+        r = rng.random()
+        if r < 0.75:
+            n = int(rng.integers(4, 12))
+        else:
+            n = int(rng.integers(12, 19))
+        return n, [], 'none'
+    while True:
+        k = int(rng.integers(2, 30))
+        r = int(rng.integers(1, 9))
+        fx = int(rng.integers(0, 3))
+        n = k * r + fx
+        if 5 <= n <= 30:
+            break
+    g = list(range(n))
+    for j in range(r):
+        for i in range(k):
+            g[j * k + i] = j * k + (i + 1) % k
+    gens = [g]
+    if k >= 5 and rng.random() < 0.4:
+        units = [u for u in range(2, k) if np.gcd(u, k) == 1]
+        u = int(units[int(rng.integers(len(units)))])
+        h = list(range(n))
+        for j in range(r):
+            for i in range(k):
+                h[j * k + i] = j * k + (i * u) % k
+        gens.append(h)
+    return n, gens, 'sym'
+
+
+def point_orbits(n, gens):
+    lab = list(range(n))
+    changed = True
+    while changed:
+        changed = False
+        for g in gens:
+            for i in range(n):
+                t = min(lab[i], lab[g[i]])
+                if lab[i] != t or lab[g[i]] != t:
+                    lab[i] = lab[g[i]] = t
+                    changed = True
+    return np.array(lab)
+
+
+def turan_start(P, rng, n):
+    part = rng.permutation(np.arange(n) % 3)
+    x = np.zeros(len(P), np.uint8)
+    for i, p in enumerate(P):
+        c = sorted(int(part[v]) for v in p)
+        if c in ([0, 1, 2], [0, 0, 1], [1, 1, 2], [0, 2, 2]):
+            x[i] = 1
+    return x
+
+
+def anneal(n, P, oid, reps, orb, x, w, rounds, T0, cap, deadline, noise):
+    m = len(reps)
+    steps = int(min(cap, 3000 * m + 5000))
+    best = (-1.0, None, None)
+    for r in range(rounds):
+        if time.time() > deadline:
+            break
+        W = orbit_weights(P, oid, m, w)
+        mean = float(W.mean())
+        t0 = T0 * mean * (0.6 ** r)
+        _, x = sa(orb, reps, W, x, steps, t0, 0.04 * mean, noise)
+        fill(orb, reps, x)
+        pin = x[oid].astype(np.uint8)
+        wf = w.copy()
+        f = opt_weights(P, pin, wf, 400, 0.0)
+        if f > best[0]:
+            best = (f, x.copy(), wf.copy())
+        w = w.copy()
+        opt_weights(P, pin, w, 15, 0.15 / n)
+    if best[1] is None:
+        return best
+    f, x, w = best
+    pin = x[oid].astype(np.uint8)
+    w = w.copy()
+    f = opt_weights(P, pin, w, 4000, 0.0)
+    return f, x, w
+
+
+def worker(wid, seed, q):
+    rng = np.random.default_rng([seed, wid, 77])
+    seed_nb(int(rng.integers(1, 2 ** 31 - 1)))
+    deadline = T_START + WORK_END
+    stats = {}
+    top = BASE + 1e-11
+    cache = {}
+    while time.time() < deadline:
+        u = rng.random()
+        mode = 'none' if u < 0.5 else 'sym'
+        n, gens, lab = make_group(rng, mode)
+        key = (n, tuple(tuple(g) for g in gens))
+        if key in cache:
+            P, oid, reps, orb = cache[key]
+        else:
+            P, oid, reps, orb = build(n, gens)
+            if len(cache) < 150:
+                cache[key] = (P, oid, reps, orb)
+        m = len(reps)
+        x = np.zeros(m, np.uint8)
+        T0 = float(rng.uniform(0.3, 1.2))
+        if mode == 'none' and rng.random() < 0.2:
+            x = turan_start(P, rng, n)
+            T0 = float(rng.uniform(0.15, 0.5))
+            lab = 'turan'
+        if rng.random() < 0.4:
+            w = np.full(n, 1.0 / n)
+        else:
+            pl = point_orbits(n, gens)
+            z = rng.gamma(4.0, size=n) + 0.3
+            w = z[pl]
+            w = w / w.sum()
+        noise = float(rng.choice([0.1, 0.5, 1.5]))
+        f, x, w = anneal(n, P, oid, reps, orb, x, w, 4, T0,
+                         1200000, deadline, noise)
+        if x is None:
+            break
+        res = [(lab, n, f, P, x[oid], w)]
+        # break the symmetry of promising symmetric solutions
+        if gens and f > BASE - 0.02 and n <= 20 and time.time() < deadline:
+            key2 = (n, ())
+            if key2 not in cache:
+                cache[key2] = build(n, [])
+            P2, oid2, reps2, orb2 = cache[key2]
+            x2 = x[oid].astype(np.uint8).copy()
+            w2 = np.maximum(w, 0.15 / n) * rng.uniform(0.9, 1.1, n)
+            w2 /= w2.sum()
+            f2, y2, w2 = anneal(n, P2, oid2, reps2, orb2, x2, w2, 2,
+                                0.25, 600000, deadline, noise)
+            if y2 is not None:
+                res.append(('broken', n, f2, P2, y2[oid2], w2))
+        for lb, nn, ff, PP, xx, ww in res:
+            s = stats.setdefault((lb, nn), [0, 0, 0.0, 0.0])
+            s[0] += 1
+            if abs(ff - BASE) < 1e-7:
+                s[1] += 1
+            elif ff < BASE:
+                s[3] = max(s[3], ff)
+            s[2] = max(s[2], ff)
+            if ff > top:
+                top = ff
+                q.put(('cand', [float(v) for v in ww],
+                       PP[xx.astype(bool)].tolist()))
+    q.put(('stats', stats))
+
+
+def exact_score(weights, patterns):
+    """Exact score, or None if invalid."""
+    w = [Fraction(repr(v)) for v in weights]
+    n = len(w)
+    s = sum(w)
+    if s <= 0 or min(w) < 0 or not 2 <= n <= 30:
+        return None
+    H = set(tuple(sorted(p)) for p in patterns)
+    if any(p[0] == p[2] for p in H):
+        return None
+    for a, b, c, d in combinations_with_replacement(range(n), 4):
+        if ((a, b, c) in H and (a, b, d) in H
+                and (a, c, d) in H and (b, c, d) in H):
+            return None
+    tot = Fraction(0)
+    for a, b, c in H:
+        tot += (3 if a == b or b == c else 6) * w[a] * w[b] * w[c]
+    return tot / s ** 3
+
+
+def write(weights, patterns):
+    with open('candidate.tmp', 'w') as fh:
+        json.dump({'weights': weights, 'patterns': patterns}, fh)
+    os.replace('candidate.tmp', 'candidate.json')
+
+
+def main():
+    bw = [1, 1, 1]
+    bp = [[0, 1, 2], [0, 0, 1], [1, 1, 2], [0, 2, 2]]
+    best = exact_score(bw, bp)
+    write(bw, bp)
+    print('baseline exact', best, float(best), flush=True)
+
+    # compile before forking
+    seed_nb(1)
+    P, oid, reps, orb = build(4, [])
+    anneal(4, P, oid, reps, orb, np.zeros(len(reps), np.uint8),
+           np.full(4, 0.25), 1, 0.5, 1000, time.time() + 100, 0.5)
+    print('compiled at %.1fs' % (time.time() - T_START), flush=True)
+
+    ctx = mp.get_context('fork')
+    q = ctx.Queue()
+    procs = [ctx.Process(target=worker, args=(i, SEED, q), daemon=True)
+             for i in range(2)]
+    for p in procs:
+        p.start()
+    allstats = {}
+    done = 0
+    rejected = 0
+    while done < 2 and time.time() - T_START < HARD_END:
+        try:
+            msg = q.get(timeout=1.0)
+        except queue_mod.Empty:
+            if not any(p.is_alive() for p in procs):
+                break
+            continue
+        if msg[0] == 'cand':
+            sc = exact_score(msg[1], msg[2])
+            if sc is None:
+                rejected += 1
+                print('REJECTED invalid candidate', flush=True)
+            elif sc > best:
+                best = sc
+                bw, bp = msg[1], msg[2]
+                write(bw, bp)
+                print('NEW BEST %.15f excess over 5/9 %.3e n=%d'
+                      % (float(sc), float(sc - Fraction(5, 9)), len(bw)),
+                      flush=True)
+        else:
+            done += 1
+            for k, s in msg[1].items():
+                t = allstats.setdefault(k, [0, 0, 0.0, 0.0])
+                t[0] += s[0]
+                t[1] += s[1]
+                t[2] = max(t[2], s[2])
+                t[3] = max(t[3], s[3])
+    for p in procs:
+        if p.is_alive():
+            p.terminate()
+
+    print('kind n: runs, hits of 5/9, best, best strictly below 5/9')
+    for k in sorted(allstats):
+        s = allstats[k]
+        print('%s %d: %d %d %.8f %.6f' % (k[0], k[1], s[0], s[1], s[2], s[3]))
+    print('workers finished', done, 'rejected', rejected)
+    print('FINAL exact float %.15f excess over 5/9 %.3e n=%d patterns=%d'
+          % (float(best), float(best - Fraction(5, 9)), len(bw), len(bp)))
+    if best > Fraction(5, 9) and len(bw) <= 12:
+        print('weights', bw)
+        print('patterns', bp)
+    print('time %.1f' % (time.time() - T_START), flush=True)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+===== USER b85b356f9adb
+Program 1 finished. Exit status: ok. Run time: 255.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+baseline exact 5/9 0.5555555555555556
+compiled at 3.0s
+kind n: runs, hits of 5/9, best, best strictly below 5/9
+broken 5: 13 13 0.55555556 0.000000
+broken 6: 28 28 0.55555556 0.000000
+broken 7: 27 25 0.55555556 0.555555
+broken 8: 22 17 0.55555556 0.555555
+broken 9: 26 23 0.55555556 0.555555
+broken 10: 36 28 0.55555556 0.555555
+broken 11: 17 6 0.55555556 0.555555
+broken 12: 44 33 0.55555556 0.555555
+broken 13: 33 20 0.55555556 0.555555
+broken 14: 40 14 0.55555556 0.555555
+broken 15: 33 17 0.55555556 0.555555
+broken 16: 39 14 0.55555556 0.555555
+broken 17: 37 13 0.55555556 0.555555
+broken 18: 41 18 0.55555556 0.555555
+broken 19: 24 9 0.55555556 0.555555
+broken 20: 52 17 0.55555556 0.555555
+none 4: 90 90 0.55555556 0.000000
+none 5: 89 89 0.55555556 0.000000
+none 6: 77 77 0.55555556 0.000000
+none 7: 102 93 0.55555556 0.555555
+none 8: 85 71 0.55555556 0.555555
+none 9: 106 88 0.55555556 0.555555
+none 10: 91 44 0.55555556 0.555555
+none 11: 88 37 0.55555556 0.555555
+none 12: 42 18 0.55555556 0.555555
+none 13: 37 7 0.55555556 0.555555
+none 14: 40 5 0.55555556 0.555555
+none 15: 35 0 0.55555534 0.555555
+none 16: 28 1 0.55555548 0.555555
+none 17: 44 0 0.55555544 0.555555
+none 18: 23 1 0.55555551 0.555555
+sym 5: 19 13 0.55555556 0.480000
+sym 6: 39 28 0.55555556 0.463145
+sym 7: 38 22 0.55555556 0.537333
+sym 8: 60 22 0.55555556 0.531574
+sym 9: 34 23 0.55555556 0.555555
+sym 10: 58 32 0.55555556 0.555554
+sym 11: 34 10 0.55555556 0.555555
+sym 12: 64 36 0.55555556 0.555555
+sym 13: 53 25 0.55555556 0.555555
+sym 14: 63 26 0.55555556 0.555555
+sym 15: 47 23 0.55555556 0.555555
+sym 16: 55 19 0.55555556 0.555555
+sym 17: 49 24 0.55555556 0.555555
+sym 18: 62 23 0.55555556 0.555555
+sym 19: 37 11 0.55555556 0.555555
+sym 20: 66 25 0.55555556 0.555555
+sym 21: 46 9 0.55555556 0.555555
+sym 22: 58 16 0.55555556 0.555555
+sym 23: 33 9 0.55555556 0.555555
+sym 24: 52 21 0.55555556 0.555555
+sym 25: 53 11 0.55555556 0.555555
+sym 26: 64 20 0.55555556 0.555555
+sym 27: 45 17 0.55555556 0.555555
+sym 28: 44 16 0.55555556 0.555555
+sym 29: 44 14 0.55555556 0.555555
+sym 30: 64 19 0.55555556 0.555555
+turan 4: 13 13 0.55555556 0.000000
+turan 5: 23 23 0.55555556 0.000000
+turan 6: 29 29 0.55555556 0.000000
+turan 7: 25 25 0.55555556 0.000000
+turan 8: 20 19 0.55555556 0.555555
+turan 9: 18 14 0.55555556 0.555555
+turan 10: 25 17 0.55555556 0.555555
+turan 11: 23 16 0.55555556 0.555555
+turan 12: 11 8 0.55555556 0.555555
+turan 13: 11 9 0.55555556 0.555555
+turan 14: 11 7 0.55555556 0.555555
+turan 15: 15 9 0.55555556 0.555555
+turan 16: 6 2 0.55555556 0.555555
+turan 17: 11 5 0.55555556 0.555555
+turan 18: 11 9 0.55555556 0.555555
+workers finished 2 rejected 0
+FINAL exact float 0.555555555555556 excess over 5/9 0.000e+00 n=3 patterns=4
+time 255.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT b85b356f9adb
+The first run reached 5/9 in every family and never exceeded it. Most of its runs used cyclic symmetry or none, so this version searches two other places:
+
+- **Known 5/9 constructions:** it starts from the Kostochka-type family, built from oriented graphs on Z₃ × R with random level weights. It then perturbs these at low temperature, sometimes adding extra light vertices.
+- **Richer symmetry groups:** it anneals over projective, affine, elementary abelian, product and random small-order permutation groups.
+
+As before, a candidate replaces the 5/9 baseline only if an exact check confirms a higher score. Beating 5/9 would disprove Turán's conjecture, so no improvement is still the likely outcome.
+
+```python
+import sys, time, json, os
+T_START = time.time()
+from fractions import Fraction
+from itertools import combinations_with_replacement
+import multiprocessing as mp
+import queue as queue_mod
+import numpy as np
+from numba import njit
+
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+WORK_END = 255.0
+HARD_END = 278.0
+BASE = 5.0 / 9.0
+
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(cache=False)
+def sa(orb, rep, W, x, steps, T0, T1, noise):
+    """Anneal over orbit indicator x (always tetrahedron-free)."""
+    m = rep.shape[0]
+    n = orb.shape[0]
+    cur = 0.0
+    for o in range(m):
+        if x[o]:
+            cur += W[o]
+    best = cur
+    bx = x.copy()
+    removed = np.empty(3 * n + 3, np.int64)
+    trio = np.empty(3, np.int64)
+    ratio = (T1 / T0) ** (1.0 / max(1, steps))
+    T = T0
+    for it in range(steps):
+        T *= ratio
+        o = np.random.randint(m)
+        if x[o]:
+            continue
+        a = rep[o, 0]
+        b = rep[o, 1]
+        c = rep[o, 2]
+        x[o] = 1
+        nr = 0
+        delta = W[o]
+        ok = True
+        limit = -T * np.log(np.random.random() + 1e-300)
+        off = np.random.randint(n)
+        for k in range(n):
+            d = k + off
+            if d >= n:
+                d -= n
+            p = orb[a, b, d]
+            if p < 0 or not x[p]:
+                continue
+            q = orb[a, c, d]
+            if q < 0 or not x[q]:
+                continue
+            r = orb[b, c, d]
+            if r < 0 or not x[r]:
+                continue
+            trio[0] = p
+            trio[1] = q
+            trio[2] = r
+            bi = -1
+            bv = 1e300
+            for j in range(3):
+                t = trio[j]
+                if t == o:
+                    continue
+                v = W[t] * (1.0 + noise * np.random.random())
+                if v < bv:
+                    bv = v
+                    bi = t
+            if bi < 0:
+                ok = False
+                break
+            x[bi] = 0
+            removed[nr] = bi
+            nr += 1
+            delta -= W[bi]
+            if -delta > limit:
+                ok = False
+                break
+        if not ok:
+            x[o] = 0
+            for j in range(nr):
+                x[removed[j]] = 1
+            continue
+        cur += delta
+        if cur > best + 1e-13:
+            best = cur
+            bx[:] = x
+    return best, bx
+
+
+@njit(cache=False)
+def fill(orb, rep, x, mask):
+    """Greedily add masked orbits that create no tetrahedron."""
+    n = orb.shape[0]
+    for o in np.random.permutation(rep.shape[0]):
+        if x[o] or not mask[o]:
+            continue
+        a = rep[o, 0]
+        b = rep[o, 1]
+        c = rep[o, 2]
+        x[o] = 1
+        for d in range(n):
+            p = orb[a, b, d]
+            q = orb[a, c, d]
+            r = orb[b, c, d]
+            if p >= 0 and q >= 0 and r >= 0 and x[p] and x[q] and x[r]:
+                x[o] = 0
+                break
+
+
+@njit(cache=False)
+def opt_weights(P, pin, w, iters, floor):
+    """Baum-Eagon multiplicative ascent on the simplex."""
+    n = w.shape[0]
+    f = 0.0
+    for it in range(iters + 1):
+        g = np.zeros(n)
+        f = 0.0
+        for i in range(P.shape[0]):
+            if not pin[i]:
+                continue
+            a = P[i, 0]
+            b = P[i, 1]
+            c = P[i, 2]
+            co = 3.0 if (a == b or b == c) else 6.0
+            f += co * w[a] * w[b] * w[c]
+            g[a] += co * w[b] * w[c]
+            g[b] += co * w[a] * w[c]
+            g[c] += co * w[a] * w[b]
+        if it == iters or f <= 0:
+            break
+        s = 0.0
+        ch = 0.0
+        for i in range(n):
+            nw = w[i] * g[i] / (3 * f)
+            if nw < floor:
+                nw = floor
+            ch += abs(nw - w[i])
+            w[i] = nw
+            s += nw
+        for i in range(n):
+            w[i] /= s
+        if ch < 1e-15:
+            break
+    return f
+
+
+def build(n, gens):
+    pats = [p for p in combinations_with_replacement(range(n), 3)
+            if p[0] != p[2]]
+    idx = {p: i for i, p in enumerate(pats)}
+    oid = [-1] * len(pats)
+    reps = []
+    for i, p in enumerate(pats):
+        if oid[i] >= 0:
+            continue
+        o = len(reps)
+        reps.append(p)
+        oid[i] = o
+        stack = [p]
+        while stack:
+            q = stack.pop()
+            for g in gens:
+                r = tuple(sorted((g[q[0]], g[q[1]], g[q[2]])))
+                j = idx[r]
+                if oid[j] < 0:
+                    oid[j] = o
+                    stack.append(r)
+    P = np.array(pats, np.int64)
+    oid = np.array(oid, np.int64)
+    orb = -np.ones((n, n, n), np.int64)
+    for i, j, k in ((0, 1, 2), (0, 2, 1), (1, 0, 2),
+                    (1, 2, 0), (2, 0, 1), (2, 1, 0)):
+        orb[P[:, i], P[:, j], P[:, k]] = oid
+    return P, oid, np.array(reps, np.int64), orb
+
+
+def orbit_weights(P, oid, m, w):
+    co = np.where((P[:, 0] == P[:, 1]) | (P[:, 1] == P[:, 2]), 3.0, 6.0)
+    return np.bincount(oid, weights=co * w[P[:, 0]] * w[P[:, 1]] * w[P[:, 2]],
+                       minlength=m)
+
+
+def point_orbits(n, gens):
+    lab = list(range(n))
+    changed = True
+    while changed:
+        changed = False
+        for g in gens:
+            for i in range(n):
+                t = min(lab[i], lab[g[i]])
+                if lab[i] != t or lab[g[i]] != t:
+                    lab[i] = lab[g[i]] = t
+                    changed = True
+    return np.array(lab)
+
+
+def is_prime(p):
+    return p > 1 and all(p % d for d in range(2, int(p ** 0.5) + 1))
+
+
+def base_action(rng, fam):
+    """Generators of a permutation group on a small point set."""
+    if fam == 'psl':
+        q = int(rng.choice([5, 7, 11, 13, 17, 19, 23, 29]))
+        inf = q
+        g1 = [(i + 1) % q for i in range(q)] + [inf]
+        g2 = [inf] + [(-pow(i, -1, q)) % q for i in range(1, q)] + [0]
+        gens = [g1, g2]
+        if rng.random() < 0.5:
+            # a stabiliser-type subgroup instead of the full group
+            a = int(rng.integers(2, q))
+            g3 = [(i * a) % q for i in range(q)] + [inf]
+            gens = [g2, g3]
+        return q + 1, gens
+    if fam == 'affine':
+        q = int(rng.choice([p for p in range(5, 30) if is_prime(p)]))
+        a = int(rng.integers(2, q))
+        return q, [[(i + 1) % q for i in range(q)],
+                   [(i * a) % q for i in range(q)]]
+    if fam == 'elem':
+        p, d = [(2, 2), (2, 3), (2, 4), (3, 2), (3, 3), (5, 2)][
+            int(rng.integers(6))]
+        n = p ** d
+        vec = [tuple((i // p ** j) % p for j in range(d)) for i in range(n)]
+        code = {v: i for i, v in enumerate(vec)}
+        gens = []
+        for j in range(d):
+            gens.append([code[tuple((v[t] + (t == j)) % p for t in range(d))]
+                         for v in vec])
+        if rng.random() < 0.7:
+            for _ in range(100):
+                M = rng.integers(0, p, (d, d))
+                h = [code[tuple(int(z) % p for z in M.dot(v))] for v in vec]
+                if len(set(h)) == n:
+                    gens.append(h)
+                    break
+        return n, gens
+    if fam == 'product':
+        while True:
+            a = int(rng.integers(2, 11))
+            b = int(rng.integers(2, 11))
+            if 6 <= a * b <= 30:
+                break
+        n = a * b
+        gens = [[((i // b + 1) % a) * b + i % b for i in range(n)],
+                [(i // b) * b + (i % b + 1) % b for i in range(n)]]
+        if rng.random() < 0.4:
+            gens.append([((-(i // b)) % a) * b + (-(i % b)) % b
+                         for i in range(n)])
+        return n, gens
+    # random permutation of small order, cycles of mixed length
+    n = int(rng.integers(6, 25))
+    order = int(rng.choice([2, 3, 4, 6]))
+    divs = [d for d in range(1, order + 1) if order % d == 0]
+    g = list(range(n))
+    i = 0
+    while i < n:
+        c = int(rng.choice(divs))
+        c = c if i + c <= n else 1
+        for j in range(c):
+            g[i + j] = i + (j + 1) % c
+        i += c
+    return n, [g]
+
+
+def make_group(rng, fam):
+    while True:
+        n0, gens = base_action(rng, fam)
+        copies = int(rng.integers(1, 4))
+        fixed = int(rng.integers(0, 4))
+        n = n0 * copies + fixed
+        if 5 <= n <= 30:
+            break
+    out = []
+    for g in gens:
+        h = list(range(n))
+        for c in range(copies):
+            for i in range(n0):
+                h[c * n0 + i] = c * n0 + g[i]
+        out.append(h)
+    return n, out
+
+
+def kost_arcs(k, level):
+    """Oriented graph on Z_3 x levels; vertex = 3 * level_index + class."""
+    n = 3 * k
+    A = np.zeros((n, n), bool)
+    for u in range(n):
+        for v in range(n):
+            s = level[u // 3] + level[v // 3]
+            step = (v % 3 - u % 3) % 3
+            if (s < 0 and step == 1) or (s > 0 and step == 2):
+                A[u, v] = True
+    return A
+
+
+def wanted(P, A):
+    """Patterns kept by the oriented-graph rule (tetrahedra get repaired)."""
+    k = A.shape[0]
+    mask = np.zeros(len(P), np.uint8)
+    for i, (a, b, c) in enumerate(P.tolist()):
+        if c >= k:
+            continue
+        if a == b:
+            mask[i] = A[a, c]
+        elif b == c:
+            mask[i] = A[b, a]
+        else:
+            t = (a, b, c)
+            good = True
+            for v in t:
+                outd = sum(bool(A[v, u]) for u in t if u != v)
+                ind = sum(bool(A[u, v]) for u in t if u != v)
+                if outd == 2 or outd + ind == 0:
+                    good = False
+            mask[i] = good
+    return mask
+
+
+def anneal(n, P, oid, reps, orb, x, w, rounds, T0, cap, deadline, noise):
+    m = len(reps)
+    steps = int(min(cap, 3000 * m + 5000))
+    ones = np.ones(m, np.uint8)
+    best = (-1.0, None, None)
+    for r in range(rounds):
+        if time.time() > deadline:
+            break
+        W = orbit_weights(P, oid, m, w)
+        mean = float(W.mean())
+        t0 = T0 * mean * (0.6 ** r)
+        _, x = sa(orb, reps, W, x, steps, t0, min(0.04 * mean, 0.3 * t0),
+                  noise)
+        fill(orb, reps, x, ones)
+        pin = x[oid].astype(np.uint8)
+        wf = w.copy()
+        f = opt_weights(P, pin, wf, 400, 0.0)
+        if f > best[0]:
+            best = (f, x.copy(), wf.copy())
+        w = w.copy()
+        opt_weights(P, pin, w, 10, 0.15 / n)
+    if best[1] is None:
+        return best
+    f, x, w = best
+    w = w.copy()
+    f = opt_weights(P, x[oid].astype(np.uint8), w, 3000, 0.0)
+    return f, x, w
+
+
+FAMS = ['kost', 'kostZ3', 'kost+', 'psl', 'affine', 'elem', 'product',
+        'smallord']
+PROB = [0.2, 0.15, 0.2, 0.09, 0.08, 0.09, 0.09, 0.10]
+
+
+def worker(wid, seed, q):
+    rng = np.random.default_rng([seed, wid, 4242])
+    seed_nb(int(rng.integers(1, 2 ** 31 - 1)))
+    deadline = T_START + WORK_END
+    stats = {}
+    lows = {}
+    top = BASE + 1e-11
+    cache = {}
+    while time.time() < deadline:
+        fam = FAMS[int(rng.choice(len(FAMS), p=PROB))]
+        kost = fam.startswith('kost')
+        k = 0
+        if kost:
+            k = int(rng.integers(2, 9))
+            extra = int(rng.integers(1, 5)) if fam == 'kost+' else 0
+            n = 3 * k + extra
+            gens = []
+            if fam == 'kostZ3':
+                gens = [[3 * (i // 3) + (i % 3 + 1) % 3 for i in range(n)]]
+        else:
+            n, gens = make_group(rng, fam)
+        key = (n, tuple(tuple(g) for g in gens))
+        if key in cache:
+            P, oid, reps, orb = cache[key]
+        else:
+            P, oid, reps, orb = build(n, gens)
+            if len(cache) < 120:
+                cache[key] = (P, oid, reps, orb)
+        m = len(reps)
+        x = np.zeros(m, np.uint8)
+        start = 0.0
+        if kost:
+            A = kost_arcs(k, rng.normal(size=k))
+            mask = wanted(P, A)
+            fill(orb, reps, x, mask[reps_index(P, reps, n)])
+            u = rng.gamma(float(rng.choice([1.0, 4.0])), size=k) + 0.1
+            w = np.zeros(n)
+            w[:3 * k] = np.repeat(u / u.sum(), 3) / 3
+            start = float(orbit_weights(P, oid, m, w)[x > 0].sum())
+            if n > 3 * k:
+                eps = float(rng.choice([0.003, 0.01, 0.03]))
+                w[3 * k:] = eps
+                w /= w.sum()
+            T0 = float(10 ** rng.uniform(-1.7, 0.0))
+            rounds = 3
+        else:
+            z = rng.gamma(4.0, size=n) + 0.3
+            w = z[point_orbits(n, gens)]
+            w = w / w.sum()
+            T0 = float(rng.uniform(0.3, 1.5))
+            rounds = 4
+        noise = float(rng.choice([0.1, 0.5, 1.5]))
+        f, x, w = anneal(n, P, oid, reps, orb, x, w, rounds, T0,
+                         1000000, deadline, noise)
+        if x is None:
+            break
+        s = stats.setdefault(fam, [0, 0, 0.0, 0.0, 0, 0.0])
+        s[0] += 1
+        s[1] += abs(f - BASE) < 1e-7
+        s[2] = max(s[2], f)
+        if f < BASE - 1e-4:
+            s[3] = max(s[3], f)
+            v = round(f, 5)
+            lows[v] = lows.get(v, 0) + 1
+        s[4] = max(s[4], n)
+        s[5] = max(s[5], start)
+        if f > top:
+            top = f
+            q.put(('cand', [float(v) for v in w],
+                   P[x[oid].astype(bool)].tolist()))
+    q.put(('stats', stats, lows))
+
+
+def reps_index(P, reps, n):
+    """Positions of the orbit representatives in the sorted pattern list."""
+    code = (P[:, 0] * n + P[:, 1]) * n + P[:, 2]
+    rc = (reps[:, 0] * n + reps[:, 1]) * n + reps[:, 2]
+    return np.searchsorted(code, rc)
+
+
+def exact_score(weights, patterns):
+    """Exact score, or None if invalid."""
+    w = [Fraction(repr(v)) for v in weights]
+    n = len(w)
+    s = sum(w)
+    if s <= 0 or min(w) < 0 or not 2 <= n <= 30:
+        return None
+    H = set(tuple(sorted(p)) for p in patterns)
+    if any(p[0] == p[2] for p in H):
+        return None
+    for a, b, c, d in combinations_with_replacement(range(n), 4):
+        if ((a, b, c) in H and (a, b, d) in H
+                and (a, c, d) in H and (b, c, d) in H):
+            return None
+    tot = Fraction(0)
+    for a, b, c in H:
+        tot += (3 if a == b or b == c else 6) * w[a] * w[b] * w[c]
+    return tot / s ** 3
+
+
+def write(weights, patterns):
+    with open('candidate.tmp', 'w') as fh:
+        json.dump({'weights': weights, 'patterns': patterns}, fh)
+    os.replace('candidate.tmp', 'candidate.json')
+
+
+def main():
+    bw = [1, 1, 1]
+    bp = [[0, 1, 2], [0, 0, 1], [1, 1, 2], [0, 2, 2]]
+    best = exact_score(bw, bp)
+    write(bw, bp)
+    print('baseline exact', best, float(best), flush=True)
+
+    # compile before forking
+    seed_nb(1)
+    P, oid, reps, orb = build(4, [])
+    anneal(4, P, oid, reps, orb, np.zeros(len(reps), np.uint8),
+           np.full(4, 0.25), 1, 0.5, 1000, time.time() + 100, 0.5)
+    print('compiled at %.1fs' % (time.time() - T_START), flush=True)
+
+    ctx = mp.get_context('fork')
+    q = ctx.Queue()
+    procs = [ctx.Process(target=worker, args=(i, SEED, q), daemon=True)
+             for i in range(2)]
+    for p in procs:
+        p.start()
+    allstats = {}
+    lows = {}
+    done = 0
+    rejected = 0
+    while done < 2 and time.time() - T_START < HARD_END:
+        try:
+            msg = q.get(timeout=1.0)
+        except queue_mod.Empty:
+            if not any(p.is_alive() for p in procs):
+                break
+            continue
+        if msg[0] == 'cand':
+            sc = exact_score(msg[1], msg[2])
+            if sc is None:
+                rejected += 1
+                print('REJECTED invalid candidate', flush=True)
+            elif sc > best:
+                best = sc
+                bw, bp = msg[1], msg[2]
+                write(bw, bp)
+                print('NEW BEST %.15f excess over 5/9 %.3e n=%d'
+                      % (float(sc), float(sc - Fraction(5, 9)), len(bw)),
+                      flush=True)
+        else:
+            done += 1
+            for key, s in msg[1].items():
+                t = allstats.setdefault(key, [0, 0, 0.0, 0.0, 0, 0.0])
+                t[0] += s[0]
+                t[1] += s[1]
+                for j in range(2, 6):
+                    t[j] = max(t[j], s[j])
+            for v, c in msg[2].items():
+                lows[v] = lows.get(v, 0) + c
+    for p in procs:
+        if p.is_alive():
+            p.terminate()
+
+    print('family: runs, hits of 5/9, best, best below 5/9-1e-4, '
+          'max n, best start score')
+    for key in FAMS:
+        if key in allstats:
+            s = allstats[key]
+            print('%s: %d %d %.10f %.6f %d %.10f'
+                  % (key, s[0], s[1], s[2], s[3], s[4], s[5]))
+    print('top values below 5/9-1e-4 (value x count):',
+          ', '.join('%.5f x%d' % (v, lows[v])
+                    for v in sorted(lows, reverse=True)[:25]))
+    print('workers finished', done, 'rejected', rejected)
+    print('FINAL exact float %.15f excess over 5/9 %.3e n=%d patterns=%d'
+          % (float(best), float(best - Fraction(5, 9)), len(bw), len(bp)))
+    if best > Fraction(5, 9) and len(bw) <= 10:
+        print('weights', bw)
+        print('patterns', bp)
+    print('time %.1f' % (time.time() - T_START), flush=True)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+===== USER b85b356f9adb
+Program 2 finished. Exit status: ok. Run time: 255.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+baseline exact 5/9 0.5555555555555556
+compiled at 2.6s
+family: runs, hits of 5/9, best, best below 5/9-1e-4, max n, best start score
+kost: 541 541 0.5555555556 0.000000 24 0.5555555556
+kostZ3: 412 412 0.5555555556 0.000000 24 0.5555555556
+kost+: 521 165 0.5555555556 0.000000 28 0.5555555556
+psl: 260 124 0.5555555556 0.515728 30 0.0000000000
+affine: 211 67 0.5555555556 0.523363 30 0.0000000000
+elem: 274 151 0.5555555556 0.539147 30 0.0000000000
+product: 240 112 0.5555555556 0.543210 30 0.0000000000
+smallord: 258 81 0.5555555556 0.555380 30 0.0000000000
+top values below 5/9-1e-4 (value x count): 0.55538 x1, 0.55055 x1, 0.55036 x1, 0.55025 x1, 0.54795 x2, 0.54790 x1, 0.54784 x1, 0.54765 x1, 0.54733 x2, 0.54719 x1, 0.54708 x1, 0.54566 x1, 0.54558 x1, 0.54373 x1, 0.54321 x1, 0.53915 x1, 0.53816 x1, 0.53733 x2, 0.53498 x1, 0.53343 x1, 0.53323 x1, 0.53025 x1, 0.53000 x1, 0.52991 x1, 0.52951 x1
+workers finished 2 rejected 0
+FINAL exact float 0.555555555555556 excess over 5/9 0.000e+00 n=3 patterns=4
+time 255.1
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT b85b356f9adb

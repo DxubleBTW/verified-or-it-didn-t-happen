@@ -1,0 +1,1182 @@
+The conversation so far is below. Each turn starts with a marker line that ends in d73f6359a5b5. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER d73f6359a5b5
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 168. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT d73f6359a5b5
+This program runs a tabu/swap local search on the isosceles-free condition. It searches over symmetric point sets (mirror, 180° rotation, diagonal and four-fold variants), where each symmetry orbit is added or removed as a unit. It then polishes the best set without any symmetry constraint.
+
+I have not run it, so I can't say whether it beats 168. It checks every candidate exactly before writing it. It also prints the best size for each symmetry mode, which would guide a revised version.
+
+```python
+import sys, time, json, os
+T0 = time.time()
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+
+
+@njit
+def build_bis():
+    T = np.zeros((199, 199, 5), np.int32)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            if dx == 0 and dy == 0:
+                continue
+            a = abs(dx)
+            b = abs(dy)
+            while b:
+                a, b = b, a % b
+            g = a
+            D = dx * dx + dy * dy
+            if D % 2:
+                continue
+            H = D // 2
+            if H % g:
+                continue
+            sx = -dy // g
+            sy = dx // g
+            tx = 0
+            ty = 0
+            ok = False
+            if dy == 0:
+                if dx % 2 == 0:
+                    tx = dx // 2
+                    ok = True
+            else:
+                for c in range(abs(dy) // g):
+                    if (H - dx * c) % dy == 0:
+                        tx = c
+                        ty = (H - dx * c) // dy
+                        ok = True
+                        break
+            if not ok:
+                continue
+            k = (tx * sx + ty * sy) // (sx * sx + sy * sy)
+            T[dx + 99, dy + 99, 0] = 1
+            T[dx + 99, dy + 99, 1] = tx - k * sx
+            T[dx + 99, dy + 99, 2] = ty - k * sy
+            T[dx + 99, dy + 99, 3] = sx
+            T[dx + 99, dy + 99, 4] = sy
+    return T
+
+
+@njit
+def build_circ():
+    L = 2 * 99 * 99 + 2
+    st = np.zeros(L + 1, np.int32)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            st[dx * dx + dy * dy + 1] += 1
+    for i in range(L):
+        st[i + 1] += st[i]
+    pos = st.copy()
+    off = np.zeros((199 * 199, 2), np.int32)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            d = dx * dx + dy * dy
+            off[pos[d], 0] = dx
+            off[pos[d], 1] = dy
+            pos[d] += 1
+    return st, off
+
+
+@njit
+def enum_pair(px, py, qx, qy, sign, arr, oid, bis, st, off):
+    dx = qx - px
+    dy = qy - py
+    D = dx * dx + dy * dy
+    for k in range(st[D], st[D + 1]):
+        ox = off[k, 0]
+        oy = off[k, 1]
+        x = px + ox
+        y = py + oy
+        if x >= 0 and x < 100 and y >= 0 and y < 100:
+            arr[oid[x, y]] += sign
+        x = qx + ox
+        y = qy + oy
+        if x >= 0 and x < 100 and y >= 0 and y < 100:
+            arr[oid[x, y]] += sign
+    if bis[dx + 99, dy + 99, 0]:
+        bx = px + bis[dx + 99, dy + 99, 1]
+        by = py + bis[dx + 99, dy + 99, 2]
+        sx = bis[dx + 99, dy + 99, 3]
+        sy = bis[dx + 99, dy + 99, 4]
+        x = bx
+        y = by
+        while x >= 0 and x < 100 and y >= 0 and y < 100:
+            arr[oid[x, y]] += sign
+            x += sx
+            y += sy
+        x = bx - sx
+        y = by - sy
+        while x >= 0 and x < 100 and y >= 0 and y < 100:
+            arr[oid[x, y]] += sign
+            x -= sx
+            y -= sy
+
+
+@njit
+def pair_matrix(orb, oid, bis, st, off):
+    M = orb.shape[0]
+    K = orb.shape[1]
+    A = np.zeros((M, M), np.uint8)
+    tmp = np.zeros(M + 1, np.int32)
+    for P in range(M):
+        tmp[:] = 0
+        for j in range(1, K):
+            enum_pair(orb[P, 0, 0], orb[P, 0, 1], orb[P, j, 0], orb[P, j, 1],
+                      1, tmp, oid, bis, st, off)
+        for v in range(M):
+            if tmp[v] > 0 and v != P:
+                A[P, v] = 1
+                A[v, P] = 1
+    return A
+
+
+@njit
+def apply(P, sign, S, n, conf, orb, oid, bis, st, off, pst, padj):
+    # contribution of P together with S (P itself is not in S[:n])
+    px = orb[P, 0, 0]
+    py = orb[P, 0, 1]
+    K = orb.shape[1]
+    for i in range(n):
+        Q = S[i]
+        for j in range(K):
+            enum_pair(px, py, orb[Q, j, 0], orb[Q, j, 1], sign,
+                      conf, oid, bis, st, off)
+    for k in range(pst[P], pst[P + 1]):
+        conf[padj[k]] += sign
+
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+
+@njit
+def remove_orb(Q, S, n, pos, own, conf, orb, oid, bis, st, off, pst, padj):
+    i = pos[Q]
+    n -= 1
+    S[i] = S[n]
+    pos[S[i]] = i
+    pos[Q] = -1
+    for j in range(orb.shape[1]):
+        own[orb[Q, j, 0], orb[Q, j, 1]] = -1
+    apply(Q, -1, S, n, conf, orb, oid, bis, st, off, pst, padj)
+    return n
+
+
+@njit
+def add_orb(v, S, n, pos, own, conf, orb, oid, bis, st, off, pst, padj):
+    apply(v, 1, S, n, conf, orb, oid, bis, st, off, pst, padj)
+    S[n] = v
+    pos[v] = n
+    for j in range(orb.shape[1]):
+        own[orb[v, j, 0], orb[v, j, 1]] = v
+    return n + 1
+
+
+@njit
+def find_edges(v, S, n, own, orb, st, off, head, ea, eb):
+    K = orb.shape[1]
+    px = orb[v, 0, 0]
+    py = orb[v, 0, 1]
+    m = n * K + K
+    X = np.empty(m, np.int32)
+    O = np.empty(m, np.int32)
+    nxt = np.empty(m, np.int32)
+    ne = 0
+    c = 0
+    cap = len(ea)
+    for j in range(K):
+        own[orb[v, j, 0], orb[v, j, 1]] = v
+    for i in range(n + 1):
+        Q = S[i] if i < n else v
+        for j in range(K):
+            if Q == v and j == 0:
+                continue
+            qx = orb[Q, j, 0]
+            qy = orb[Q, j, 1]
+            D = (qx - px) ** 2 + (qy - py) ** 2
+            t = head[D]
+            while t >= 0:
+                R = O[t]
+                if ne < cap and not (Q == v and R == v):
+                    ea[ne] = R if Q == v else Q
+                    eb[ne] = Q if R == v else R
+                    ne += 1
+                t = nxt[t]
+            X[c] = D
+            O[c] = Q
+            nxt[c] = head[D]
+            head[D] = c
+            c += 1
+            if Q == v:
+                continue
+            for k in range(st[D], st[D + 1]):
+                x = qx + off[k, 0]
+                y = qy + off[k, 1]
+                if x >= 0 and x < 100 and y >= 0 and y < 100:
+                    R = own[x, y]
+                    if R >= 0 and not (x == px and y == py):
+                        if ne < cap:
+                            ea[ne] = Q
+                            eb[ne] = Q if R == v else R
+                            ne += 1
+    for i in range(c):
+        head[X[i]] = -1
+    for j in range(K):
+        own[orb[v, j, 0], orb[v, j, 1]] = -1
+    return ne
+
+
+@njit
+def search(iters, meta, S, pos, own, conf, tabu, age, best, head, cnt,
+           orb, oid, bis, st, off, pst, padj, stag):
+    # meta: n, it, bestn, last improvement, local best
+    M = orb.shape[0]
+    n = meta[0]
+    it = meta[1]
+    ea = np.empty(20000, np.int32)
+    eb = np.empty(20000, np.int32)
+    for _ in range(iters):
+        it += 1
+        bc = 1 << 30
+        v = -1
+        ties = 0
+        for o in range(M):
+            c = conf[o]
+            if c <= bc and pos[o] < 0 and tabu[o] < it:
+                if c < bc:
+                    bc = c
+                    v = o
+                    ties = 1
+                else:
+                    ties += 1
+                    if np.random.randint(0, ties) == 0:
+                        v = o
+        if v < 0:
+            continue
+        if bc > 0:
+            ne = find_edges(v, S, n, own, orb, st, off, head, ea, eb)
+            old = np.random.random() < 0.5
+            while ne > 0:
+                for i in range(ne):
+                    cnt[ea[i]] = 0
+                    cnt[eb[i]] = 0
+                for i in range(ne):
+                    cnt[ea[i]] += 1
+                    if eb[i] != ea[i]:
+                        cnt[eb[i]] += 1
+                # forced removals first
+                r = -1
+                for i in range(ne):
+                    if ea[i] == eb[i]:
+                        r = ea[i]
+                        break
+                if r < 0:
+                    bk = -1.0
+                    for i in range(ne):
+                        for w in range(2):
+                            q = ea[i] if w == 0 else eb[i]
+                            if old:
+                                key = cnt[q] + 0.5 * (it - age[q]) / (it + 1.0)
+                            else:
+                                key = cnt[q] + 0.5 * np.random.random()
+                            if key > bk:
+                                bk = key
+                                r = q
+                n = remove_orb(r, S, n, pos, own, conf, orb, oid, bis,
+                               st, off, pst, padj)
+                tabu[r] = it + 5 + np.random.randint(0, 12)
+                k = 0
+                for i in range(ne):
+                    if ea[i] != r and eb[i] != r:
+                        ea[k] = ea[i]
+                        eb[k] = eb[i]
+                        k += 1
+                ne = k
+        n = add_orb(v, S, n, pos, own, conf, orb, oid, bis, st, off, pst, padj)
+        age[v] = it
+        if n > meta[4]:
+            meta[4] = n
+            meta[3] = it
+        if n > meta[2]:
+            meta[2] = n
+            for i in range(n):
+                best[i] = S[i]
+        if it - meta[3] > stag:
+            u = np.random.random()
+            if u < 0.5:
+                while n > 0:
+                    n = remove_orb(S[n - 1], S, n, pos, own, conf, orb, oid,
+                                   bis, st, off, pst, padj)
+                if u < 0.3:
+                    for i in range(meta[2]):
+                        if np.random.random() < 0.8:
+                            n = add_orb(best[i], S, n, pos, own, conf, orb,
+                                        oid, bis, st, off, pst, padj)
+            else:
+                target = int(n * (0.4 + 0.4 * np.random.random()))
+                while n > target:
+                    n = remove_orb(S[np.random.randint(0, n)], S, n, pos, own,
+                                   conf, orb, oid, bis, st, off, pst, padj)
+            meta[4] = n
+            meta[3] = it
+    meta[0] = n
+    meta[1] = it
+
+
+BIS = None
+ST = None
+OFF = None
+MODES = {}
+NAMES = ["none", "mirror", "rot180", "V4", "diag", "diagV4"]
+
+
+def images(mode, x, y):
+    m = N - 1
+    if mode == 0:
+        return [(x, y)]
+    if mode == 1:
+        return [(x, y), (m - x, y)]
+    if mode == 2:
+        return [(x, y), (m - x, m - y)]
+    if mode == 3:
+        return [(x, y), (m - x, y), (x, m - y), (m - x, m - y)]
+    if mode == 4:
+        return [(x, y), (y, x)]
+    return [(x, y), (y, x), (m - x, m - y), (m - y, m - x)]
+
+
+def valid(pts):
+    pts = [tuple(map(int, p)) for p in pts]
+    if len(set(pts)) != len(pts):
+        return False
+    for a in pts:
+        if not (0 <= a[0] < N and 0 <= a[1] < N):
+            return False
+        seen = set()
+        for b in pts:
+            if a == b:
+                continue
+            d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+            if d in seen:
+                return False
+            seen.add(d)
+    return True
+
+
+def build_mode(mode):
+    orbs = []
+    oid = np.full((N, N), -1, np.int32)
+    seen = set()
+    for x in range(N):
+        for y in range(N):
+            if (x, y) in seen:
+                continue
+            im = images(mode, x, y)
+            seen.update(im)
+            if len(set(im)) < len(im) or not valid(im):
+                continue
+            for p in im:
+                oid[p] = len(orbs)
+            orbs.append(im)
+    M = len(orbs)
+    oid[oid < 0] = M
+    orb = np.array(orbs, dtype=np.int32)
+    if mode == 0:
+        pst = np.zeros(M + 1, np.int64)
+        padj = np.zeros(1, np.int32)
+    else:
+        A = pair_matrix(orb, oid, BIS, ST, OFF)
+        pst = np.zeros(M + 1, np.int64)
+        pst[1:] = np.cumsum(A.sum(axis=1, dtype=np.int64))
+        padj = np.nonzero(A)[1].astype(np.int32)
+        if len(padj) == 0:
+            padj = np.zeros(1, np.int32)
+        del A
+    MODES[mode] = (orb, oid, pst, padj)
+
+
+def run(task):
+    mode, init, tend, seed, stag, chunk = task
+    seed_rng(seed % (2 ** 31))
+    orb, oid, pst, padj = MODES[mode]
+    M = orb.shape[0]
+    S = np.zeros(M + 1, np.int32)
+    pos = np.full(M + 1, -1, np.int32)
+    own = np.full((N, N), -1, np.int32)
+    conf = np.zeros(M + 1, np.int32)
+    tabu = np.zeros(M + 1, np.int64)
+    age = np.zeros(M + 1, np.int64)
+    best = np.zeros(M + 1, np.int32)
+    head = np.full(2 * 99 * 99 + 2, -1, np.int32)
+    cnt = np.zeros(M + 1, np.int32)
+    meta = np.zeros(5, np.int64)
+    n = 0
+    if init:
+        for o in sorted({int(oid[p[0], p[1]]) for p in init}):
+            if o < M:
+                n = add_orb(o, S, n, pos, own, conf, orb, oid, BIS, ST, OFF,
+                            pst, padj)
+        best[:n] = S[:n]
+    meta[0] = meta[2] = meta[4] = n
+    while time.time() < tend:
+        search(chunk, meta, S, pos, own, conf, tabu, age, best, head, cnt,
+               orb, oid, BIS, ST, OFF, pst, padj, stag)
+    pts = [[int(a), int(b)] for o in best[:meta[2]] for a, b in orb[o]]
+    return mode, pts, int(meta[1])
+
+
+BEST = []
+
+
+def report(res, label):
+    global BEST
+    for mode, pts, its in res:
+        ok = valid(pts)
+        print("%6.1fs %-8s %-7s size=%d valid=%s iters=%d" % (
+            time.time() - T0, label, NAMES[mode], len(pts), ok, its),
+            flush=True)
+        if ok and len(pts) > len(BEST):
+            BEST = pts
+            with open("candidate.tmp", "w") as f:
+                json.dump({"points": BEST}, f)
+            os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    global BIS, ST, OFF
+    BIS = build_bis()
+    ST, OFF = build_circ()
+    for m in range(6):
+        build_mode(m)
+    report([run((3, None, time.time() + 0.5, SEED, 100000, 200))], "warmup")
+    print("setup done %.1fs" % (time.time() - T0), flush=True)
+    ctx = mp.get_context("fork")
+    rng = np.random.default_rng(SEED)
+
+    def sd():
+        return int(rng.integers(1, 2 ** 31 - 1))
+
+    bym = {}
+
+    def note(res):
+        for mode, pts, _ in res:
+            if valid(pts) and len(pts) > len(bym.get(mode, [])):
+                bym[mode] = pts
+
+    with ctx.Pool(2) as pool:
+        for a, b in ((1, 3), (2, 5), (4, 0)):
+            te = time.time() + 22
+            res = pool.map(run, [(a, None, te, sd(), 100000, 500),
+                                 (b, None, te, sd(), 100000, 500)], 1)
+            report(res, "explore")
+            note(res)
+        r = 0
+        main_end = T0 + 250
+        while time.time() < main_end - 8:
+            left = main_end - time.time()
+            te = time.time() + (left if left < 50 else 34)
+            order = sorted((m for m in bym if m != 0),
+                           key=lambda m: -len(bym[m]))
+            m1, m2 = order[0], order[1]
+            t1 = (m1, bym[m1], te, sd(), 100000, 500)
+            if r % 2 == 0:
+                t2 = (m2, bym[m2], te, sd(), 100000, 500)
+            else:
+                t2 = (m1, None, te, sd(), 100000, 500)
+            res = pool.map(run, [t1, t2], 1)
+            report(res, "main")
+            note(res)
+            r += 1
+        te = T0 + 280
+        res = pool.map(run, [(0, BEST, te, sd(), 20000, 200),
+                             (0, BEST, te, sd(), 100000, 200)], 1)
+        report(res, "polish")
+    print("by mode:", {NAMES[m]: len(p) for m, p in bym.items()})
+    print("FINAL size", len(BEST), "valid", valid(BEST),
+          "time %.1f" % (time.time() - T0))
+    print("points", json.dumps(sorted(BEST), separators=(",", ":")),
+          flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER d73f6359a5b5
+Program 1 finished. Exit status: ok. Run time: 280.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+   4.7s warmup   V4      size=136 valid=True iters=200
+setup done 4.7s
+  26.8s explore  mirror  size=142 valid=True iters=656500
+  26.8s explore  V4      size=152 valid=True iters=733000
+  48.8s explore  rot180  size=140 valid=True iters=640500
+  48.8s explore  diagV4  size=152 valid=True iters=705000
+  70.8s explore  diag    size=144 valid=True iters=613500
+  70.8s explore  none    size=138 valid=True iters=548500
+ 104.9s main     V4      size=152 valid=True iters=991000
+ 104.9s main     diagV4  size=152 valid=True iters=991000
+ 138.9s main     V4      size=152 valid=True iters=1004000
+ 138.9s main     V4      size=148 valid=True iters=1001500
+ 172.9s main     V4      size=152 valid=True iters=993000
+ 172.9s main     diagV4  size=152 valid=True iters=987500
+ 207.0s main     V4      size=152 valid=True iters=1004500
+ 207.0s main     V4      size=156 valid=True iters=1004500
+ 250.0s main     V4      size=156 valid=True iters=1276500
+ 250.0s main     diagV4  size=152 valid=True iters=1240000
+ 280.0s polish   none    size=156 valid=True iters=690400
+ 280.0s polish   none    size=156 valid=True iters=687400
+by mode: {'mirror': 142, 'V4': 156, 'rot180': 140, 'diagV4': 152, 'diag': 144, 'none': 138}
+FINAL size 156 valid True time 280.0
+points [[0,20],[0,79],[1,10],[1,40],[1,42],[1,57],[1,59],[1,89],[2,38],[2,43],[2,56],[2,61],[3,22],[3,24],[3,31],[3,48],[3,51],[3,68],[3,75],[3,77],[4,9],[4,44],[4,55],[4,90],[5,30],[5,69],[6,1],[6,10],[6,31],[6,68],[6,89],[6,98],[8,3],[8,96],[11,15],[11,84],[12,30],[12,69],[13,1],[13,44],[13,55],[13,98],[14,6],[14,93],[15,38],[15,61],[16,0],[16,24],[16,75],[16,99],[17,2],[17,97],[20,11],[20,88],[21,17],[21,82],[22,6],[22,7],[22,92],[22,93],[24,5],[24,94],[32,5],[32,94],[34,7],[34,92],[35,14],[35,85],[37,5],[37,94],[40,10],[40,89],[41,4],[41,95],[44,2],[44,97],[49,2],[49,97],[50,2],[50,97],[55,2],[55,97],[58,4],[58,95],[59,10],[59,89],[62,5],[62,94],[64,14],[64,85],[65,7],[65,92],[67,5],[67,94],[75,5],[75,94],[77,6],[77,7],[77,92],[77,93],[78,17],[78,82],[79,11],[79,88],[82,2],[82,97],[83,0],[83,24],[83,75],[83,99],[84,38],[84,61],[85,6],[85,93],[86,1],[86,44],[86,55],[86,98],[87,30],[87,69],[88,15],[88,84],[91,3],[91,96],[93,1],[93,10],[93,31],[93,68],[93,89],[93,98],[94,30],[94,69],[95,9],[95,44],[95,55],[95,90],[96,22],[96,24],[96,31],[96,48],[96,51],[96,68],[96,75],[96,77],[97,38],[97,43],[97,56],[97,61],[98,10],[98,40],[98,42],[98,57],[98,59],[98,89],[99,20],[99,79]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT d73f6359a5b5
+This version drops the unproductive symmetry modes and concentrates on the two four-fold ones, which reached 156 and 152 in run 1. It has two main changes:
+
+- **Faster moves:** conflict lists for every pair of orbits are precomputed, so checking a move is mostly a table lookup.
+- **Conflicts allowed during search:** simulated annealing and a fixed-size tabu search can pass through sets that contain conflicts, then repair them. Run 1 kept its sets conflict-free throughout.
+
+In the V4 mode, points are limited to a band near the border, because all of run 1's best points were there. After two short comparison rounds, the remaining time goes to whichever settings did best.
+
+I haven't run this program. Beating 168 needs a four-fold set of at least 172 points, or a 168-point set that can take an extra point, so finding no improvement is a real possibility.
+
+```python
+import sys, time, json, os
+T0 = time.time()
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+
+
+@njit
+def build_bis():
+    T = np.zeros((199, 199, 5), np.int32)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            if dx == 0 and dy == 0:
+                continue
+            a = abs(dx)
+            b = abs(dy)
+            while b:
+                a, b = b, a % b
+            g = a
+            D = dx * dx + dy * dy
+            if D % 2:
+                continue
+            H = D // 2
+            if H % g:
+                continue
+            sx = -dy // g
+            sy = dx // g
+            tx = 0
+            ty = 0
+            ok = False
+            if dy == 0:
+                if dx % 2 == 0:
+                    tx = dx // 2
+                    ok = True
+            else:
+                for c in range(abs(dy) // g):
+                    if (H - dx * c) % dy == 0:
+                        tx = c
+                        ty = (H - dx * c) // dy
+                        ok = True
+                        break
+            if not ok:
+                continue
+            k = (tx * sx + ty * sy) // (sx * sx + sy * sy)
+            T[dx + 99, dy + 99, 0] = 1
+            T[dx + 99, dy + 99, 1] = tx - k * sx
+            T[dx + 99, dy + 99, 2] = ty - k * sy
+            T[dx + 99, dy + 99, 3] = sx
+            T[dx + 99, dy + 99, 4] = sy
+    return T
+
+
+@njit
+def build_circ():
+    L = 2 * 99 * 99 + 2
+    st = np.zeros(L + 1, np.int32)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            st[dx * dx + dy * dy + 1] += 1
+    for i in range(L):
+        st[i + 1] += st[i]
+    pos = st.copy()
+    off = np.zeros((199 * 199, 2), np.int32)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            d = dx * dx + dy * dy
+            off[pos[d], 0] = dx
+            off[pos[d], 1] = dy
+            pos[d] += 1
+    return st, off
+
+
+@njit
+def enum_pair(px, py, qx, qy, out, k0, oid, bis, st, off):
+    # write orbit ids of all third points making an isosceles triple
+    c = k0
+    dx = qx - px
+    dy = qy - py
+    D = dx * dx + dy * dy
+    for k in range(st[D], st[D + 1]):
+        ox = off[k, 0]
+        oy = off[k, 1]
+        x = px + ox
+        y = py + oy
+        if x >= 0 and x < 100 and y >= 0 and y < 100:
+            out[c] = oid[x, y]
+            c += 1
+        x = qx + ox
+        y = qy + oy
+        if x >= 0 and x < 100 and y >= 0 and y < 100:
+            out[c] = oid[x, y]
+            c += 1
+    if bis[dx + 99, dy + 99, 0]:
+        bx = px + bis[dx + 99, dy + 99, 1]
+        by = py + bis[dx + 99, dy + 99, 2]
+        sx = bis[dx + 99, dy + 99, 3]
+        sy = bis[dx + 99, dy + 99, 4]
+        x = bx
+        y = by
+        while x >= 0 and x < 100 and y >= 0 and y < 100:
+            out[c] = oid[x, y]
+            c += 1
+            x += sx
+            y += sy
+        x = bx - sx
+        y = by - sy
+        while x >= 0 and x < 100 and y >= 0 and y < 100:
+            out[c] = oid[x, y]
+            c += 1
+            x -= sx
+            y -= sy
+    return c
+
+
+@njit
+def pair_matrix(orb, oid, bis, st, off):
+    M = orb.shape[0]
+    A = np.zeros((M, M), np.uint8)
+    buf = np.empty(8000, np.int32)
+    for P in range(M):
+        c = 0
+        for j in range(1, orb.shape[1]):
+            c = enum_pair(orb[P, 0, 0], orb[P, 0, 1], orb[P, j, 0],
+                          orb[P, j, 1], buf, c, oid, bis, st, off)
+        for i in range(c):
+            v = buf[i]
+            if v < M and v != P:
+                A[P, v] = 1
+                A[v, P] = 1
+    return A
+
+
+@njit
+def build_lists(orb, oid, bis, st, off):
+    M = orb.shape[0]
+    K = orb.shape[1]
+    ptr = np.zeros(M * (M - 1) // 2 + 1, np.int64)
+    buf = np.empty(8000, np.int32)
+    lst = np.empty(1, np.uint16)
+    for phase in range(2):
+        idx = 0
+        for a in range(1, M):
+            for b in range(a):
+                c = 0
+                for j in range(K):
+                    c = enum_pair(orb[a, 0, 0], orb[a, 0, 1], orb[b, j, 0],
+                                  orb[b, j, 1], buf, c, oid, bis, st, off)
+                if phase == 0:
+                    m = 0
+                    for i in range(c):
+                        w = buf[i]
+                        if w < M and w != a and w != b:
+                            m += 1
+                    ptr[idx + 1] = ptr[idx] + m
+                else:
+                    t = ptr[idx]
+                    for i in range(c):
+                        w = buf[i]
+                        if w < M and w != a and w != b:
+                            lst[t] = w
+                            t += 1
+                idx += 1
+        if phase == 0:
+            lst = np.empty(ptr[idx], np.uint16)
+    return ptr, lst
+
+
+@njit
+def pid(a, b):
+    if a > b:
+        return a * (a - 1) // 2 + b
+    return b * (b - 1) // 2 + a
+
+
+@njit
+def apply(P, sign, S, n, conf, A, ptr, lst):
+    for i in range(n):
+        k = pid(P, S[i])
+        for t in range(ptr[k], ptr[k + 1]):
+            conf[lst[t]] += sign
+    for o in range(A.shape[0]):
+        conf[o] += sign * np.int32(A[P, o])
+
+
+@njit
+def add(v, S, n, pos, conf, A, ptr, lst):
+    apply(v, 1, S, n, conf, A, ptr, lst)
+    S[n] = v
+    pos[v] = n
+    return n + 1
+
+
+@njit
+def rem(r, S, n, pos, conf, A, ptr, lst):
+    i = pos[r]
+    n -= 1
+    S[i] = S[n]
+    pos[S[i]] = i
+    pos[r] = -1
+    apply(r, -1, S, n, conf, A, ptr, lst)
+    return n
+
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+
+@njit
+def record(S, n, pos, conf, cost, best, nb, A, ptr, lst):
+    # greedy repair on a copy, then store if better
+    S2 = S.copy()
+    p2 = pos.copy()
+    c2 = conf.copy()
+    while cost > 0:
+        r = S2[0]
+        for i in range(n):
+            if c2[S2[i]] > c2[r]:
+                r = S2[i]
+        cost -= c2[r]
+        n = rem(r, S2, n, p2, c2, A, ptr, lst)
+    if n > nb:
+        for i in range(n):
+            best[i] = S2[i]
+        return n
+    return nb
+
+
+@njit
+def anneal(steps, T, mu, meta, S, pos, conf, best, A, ptr, lst):
+    # meta: n, cost, best size, accepted moves
+    M = A.shape[0]
+    n = meta[0]
+    cost = meta[1]
+    for _ in range(steps):
+        v = int(np.random.random() * M)
+        c = conf[v]
+        if pos[v] >= 0:
+            d = mu - c
+            if d <= 0 or np.random.random() < np.exp(-d / T):
+                n = rem(v, S, n, pos, conf, A, ptr, lst)
+                cost -= c
+                meta[3] += 1
+            else:
+                continue
+        else:
+            if c > 8:
+                continue
+            if n == 0 or np.random.random() < 0.4:
+                d = c - mu
+                if d <= 0 or np.random.random() < np.exp(-d / T):
+                    n = add(v, S, n, pos, conf, A, ptr, lst)
+                    cost += c
+                    meta[3] += 1
+                else:
+                    continue
+            else:
+                r = S[int(np.random.random() * n)]
+                k = pid(r, v)
+                link = int(A[r, v])
+                for t in range(ptr[k], ptr[k + 1]):
+                    if pos[lst[t]] >= 0:
+                        link += 1
+                dd = c - link - conf[r]
+                if dd <= 0 or np.random.random() < np.exp(-dd / T):
+                    n = rem(r, S, n, pos, conf, A, ptr, lst)
+                    n = add(v, S, n, pos, conf, A, ptr, lst)
+                    cost += dd
+                    meta[3] += 1
+                else:
+                    continue
+        if n - cost > meta[2]:
+            meta[2] = record(S, n, pos, conf, cost, best, meta[2],
+                             A, ptr, lst)
+    meta[0] = n
+    meta[1] = cost
+
+
+@njit
+def pick_min(conf, pos, tabu, it):
+    bc = 1 << 30
+    v = -1
+    ties = 0
+    for o in range(len(tabu)):
+        c = conf[o]
+        if c <= bc and pos[o] < 0 and tabu[o] < it:
+            if c < bc:
+                bc = c
+                v = o
+                ties = 1
+            else:
+                ties += 1
+                if np.random.random() * ties < 1.0:
+                    v = o
+    return v
+
+
+@njit
+def tabu_search(iters, meta, S, pos, conf, best, tabu, A, ptr, lst, stag):
+    # meta[3] = iteration, meta[4] = lowest cost seen, meta[5] = when
+    n = meta[0]
+    cost = meta[1]
+    it = meta[3]
+    for _ in range(iters):
+        it += 1
+        while n < meta[2] + 1:
+            v = pick_min(conf, pos, tabu, it)
+            if v < 0:
+                break
+            cost += conf[v]
+            n = add(v, S, n, pos, conf, A, ptr, lst)
+            meta[4] = 1 << 30
+            if n - cost > meta[2]:
+                meta[2] = record(S, n, pos, conf, cost, best, meta[2],
+                                 A, ptr, lst)
+        r = -1
+        bc = -1
+        ties = 0
+        for i in range(n):
+            q = S[i]
+            if tabu[q] >= it:
+                continue
+            c = conf[q]
+            if c > bc:
+                bc = c
+                r = q
+                ties = 1
+            elif c == bc:
+                ties += 1
+                if np.random.random() * ties < 1.0:
+                    r = q
+        if r < 0:
+            continue
+        cost -= conf[r]
+        n = rem(r, S, n, pos, conf, A, ptr, lst)
+        tabu[r] = it + 8 + int(np.random.random() * 12)
+        v = pick_min(conf, pos, tabu, it)
+        if v < 0:
+            continue
+        cost += conf[v]
+        n = add(v, S, n, pos, conf, A, ptr, lst)
+        tabu[v] = it + 2 + int(np.random.random() * 6)
+        if n - cost > meta[2]:
+            meta[2] = record(S, n, pos, conf, cost, best, meta[2],
+                             A, ptr, lst)
+        if cost < meta[4]:
+            meta[4] = cost
+            meta[5] = it
+        elif it - meta[5] > stag:
+            keep = int(n * (0.3 + 0.5 * np.random.random()))
+            while n > keep:
+                q = S[int(np.random.random() * n)]
+                cost -= conf[q]
+                n = rem(q, S, n, pos, conf, A, ptr, lst)
+            meta[4] = 1 << 30
+            meta[5] = it
+    meta[0] = n
+    meta[1] = cost
+    meta[3] = it
+
+
+@njit
+def extend_free(P, n):
+    # greedily add any single grid point that keeps the set valid
+    start = int(np.random.random() * 10000)
+    seen = np.zeros(2 * 99 * 99 + 2, np.int64)
+    stamp = 0
+    for s in range(10000):
+        z = (start + s * 7919) % 10000
+        P[n, 0] = z // 100
+        P[n, 1] = z % 100
+        ok = True
+        for i in range(n):
+            if P[i, 0] == P[n, 0] and P[i, 1] == P[n, 1]:
+                ok = False
+                break
+        if not ok:
+            continue
+        for a in range(n, -1, -1):
+            stamp += 1
+            for b in range(n + 1):
+                if a == b:
+                    continue
+                d = (P[a, 0] - P[b, 0]) ** 2 + (P[a, 1] - P[b, 1]) ** 2
+                if seen[d] == stamp:
+                    ok = False
+                    break
+                seen[d] = stamp
+            if not ok:
+                break
+        if ok:
+            n += 1
+    return n
+
+
+MODES = {}
+NAMES = {3: "V4", 5: "diagV4"}
+
+
+def images(mode, x, y):
+    m = N - 1
+    if mode == 3:
+        return [(x, y), (m - x, y), (x, m - y), (m - x, m - y)]
+    return [(x, y), (y, x), (m - x, m - y), (m - y, m - x)]
+
+
+def valid(pts):
+    pts = [tuple(map(int, p)) for p in pts]
+    if len(set(pts)) != len(pts):
+        return False
+    for a in pts:
+        if not (0 <= a[0] < N and 0 <= a[1] < N):
+            return False
+        seen = set()
+        for b in pts:
+            if a == b:
+                continue
+            d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+            if d in seen:
+                return False
+            seen.add(d)
+    return True
+
+
+def build_mode(mode, band, bis, st, off):
+    orbs = []
+    oid = np.full((N, N), -1, np.int32)
+    seen = set()
+    for x in range(N):
+        for y in range(N):
+            if (x, y) in seen:
+                continue
+            im = images(mode, x, y)
+            seen.update(im)
+            if min(x, y, N - 1 - x, N - 1 - y) >= band:
+                continue
+            if len(set(im)) < 4 or not valid(im):
+                continue
+            for p in im:
+                oid[p] = len(orbs)
+            orbs.append(im)
+    M = len(orbs)
+    oid[oid < 0] = M
+    orb = np.array(orbs, dtype=np.int32)
+    A = pair_matrix(orb, oid, bis, st, off)
+    ptr, lst = build_lists(orb, oid, bis, st, off)
+    MODES[mode] = (orb, oid, A, ptr, lst)
+    print("%6.1fs built %s: orbits=%d list entries=%d" % (
+        time.time() - T0, NAMES[mode], M, len(lst)), flush=True)
+
+
+# method, mode, T start, T end, mu
+CONFIGS = [
+    ("sa", 3, 0.35, 0.12, 0.9),
+    ("tabu", 3, 0.0, 0.0, 0.0),
+    ("sa", 5, 0.35, 0.12, 0.9),
+    ("sa", 3, 0.25, 0.14, 0.7),
+    ("sa", 3, 0.20, 0.10, 0.9),   # used for warm starts
+]
+
+
+def run(task):
+    ci, init, tend, seed, small = task
+    method, mode, ta, tb, mu = CONFIGS[ci]
+    seed_rng(seed)
+    orb, oid, A, ptr, lst = MODES[mode]
+    M = len(orb)
+    S = np.zeros(M + 1, np.int32)
+    pos = np.full(M, -1, np.int32)
+    conf = np.zeros(M, np.int32)
+    best = np.zeros(M + 1, np.int32)
+    tabu = np.zeros(M, np.int64)
+    meta = np.zeros(6, np.int64)
+    if init:
+        n = 0
+        for o in sorted({int(oid[p[0], p[1]]) for p in init}):
+            if o < M:
+                n = add(o, S, n, pos, conf, A, ptr, lst)
+        meta[0] = meta[2] = n
+        best[:n] = S[:n]
+    meta[4] = 1 << 30
+    t0 = time.time()
+    chunk = (20000 if small else 1000000) if method == "sa" else \
+        (50 if small else 2000)
+    tot = 0
+    while True:
+        now = time.time()
+        if now >= tend:
+            break
+        if method == "sa":
+            f = (now - t0) / max(1e-6, tend - t0)
+            T = ta * (tb / ta) ** f
+            anneal(chunk, T, mu, meta, S, pos, conf, best, A, ptr, lst)
+        else:
+            tabu_search(chunk, meta, S, pos, conf, best, tabu, A, ptr, lst,
+                        150000)
+        tot += chunk
+    pts = [[int(a), int(b)] for o in best[:meta[2]] for a, b in orb[o]]
+    return ci, pts, tot, int(meta[3]), int(meta[0]), int(meta[1])
+
+
+BEST = []
+BYC = {}
+
+
+def save(pts):
+    global BEST
+    if len(pts) > len(BEST) and valid(pts):
+        BEST = pts
+        with open("candidate.tmp", "w") as f:
+            json.dump({"points": BEST}, f)
+        os.replace("candidate.tmp", "candidate.json")
+
+
+def report(res, label):
+    for ci, pts, tot, moves, n, cost in res:
+        ok = valid(pts)
+        print("%6.1fs %-7s cfg%d %-4s %-6s size=%d valid=%s steps=%d "
+              "moves=%d end(n=%d,cost=%d)" % (
+                  time.time() - T0, label, ci, CONFIGS[ci][0],
+                  NAMES[CONFIGS[ci][1]], len(pts), ok, tot, moves, n, cost),
+              flush=True)
+        if ok:
+            save(pts)
+            if label != "warmup" and len(pts) > len(BYC.get(ci, [])):
+                BYC[ci] = pts
+
+
+def main():
+    bis = build_bis()
+    st, off = build_circ()
+    build_mode(3, 26, bis, st, off)
+    report([run((0, None, time.time() + 0.5, SEED % 2 ** 31, True))],
+           "warmup")
+    report([run((1, None, time.time() + 0.5, SEED % 2 ** 31, True))],
+           "warmup")
+    build_mode(5, 50, bis, st, off)
+    P = np.zeros((1000, 2), np.int64)
+    P[:len(BEST)] = np.array(BEST)
+    extend_free(P, len(BEST))
+    print("setup done %.1fs" % (time.time() - T0), flush=True)
+
+    rng = np.random.default_rng(SEED)
+
+    def task(ci, init, te):
+        return (ci, init, te, int(rng.integers(1, 2 ** 31 - 1)), False)
+
+    end = T0 + 280
+    ctx = mp.get_context("fork")
+    with ctx.Pool(2) as pool:
+        for a, b in ((0, 1), (2, 3)):
+            te = time.time() + 28
+            report(pool.map(run, [task(a, None, te), task(b, None, te)], 1),
+                   "explore")
+        rounds = 4
+        for r in range(rounds):
+            left = end - time.time()
+            if left < 5:
+                break
+            te = time.time() + left / (rounds - r)
+            order = sorted((c for c in BYC if c != 4),
+                           key=lambda c: -len(BYC[c]))
+            second = order[1] if r % 2 == 0 else order[0]
+            t1 = task(order[0], None, te)
+            t2 = task(second, None, te)
+            if r == rounds - 1:
+                v4 = max((BYC[c] for c in BYC if CONFIGS[c][1] == 3),
+                         key=len)
+                t2 = task(4, v4, te)
+            report(pool.map(run, [t1, t2], 1), "main")
+
+    seed_rng(SEED % 2 ** 31)
+    for pts in sorted(BYC.values(), key=len, reverse=True):
+        P = np.zeros((1000, 2), np.int64)
+        P[:len(pts)] = np.array(pts)
+        n = extend_free(P, len(pts))
+        if n > len(pts):
+            print("extended", len(pts), "->", n)
+            save([[int(a), int(b)] for a, b in P[:n]])
+    print("by config:", {c: len(p) for c, p in sorted(BYC.items())})
+    print("FINAL size", len(BEST), "valid", valid(BEST),
+          "time %.1f" % (time.time() - T0))
+    print("points", json.dumps(sorted(BEST), separators=(",", ":")),
+          flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER d73f6359a5b5
+Program 2 finished. Exit status: ok. Run time: 280.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+   3.9s built V4: orbits=1898 list entries=70365516
+   5.4s warmup  cfg0 sa   V4     size=120 valid=True steps=20000 moves=324 end(n=28,cost=3)
+   6.2s warmup  cfg1 tabu V4     size=132 valid=True steps=50 moves=50 end(n=34,cost=2)
+   9.1s built diagV4: orbits=2450 list entries=188376930
+setup done 9.3s
+  37.4s explore cfg0 sa   V4     size=148 valid=True steps=294000000 moves=766755 end(n=35,cost=0)
+  37.4s explore cfg1 tabu V4     size=152 valid=True steps=2754000 moves=2754000 end(n=39,cost=12)
+  65.4s explore cfg2 sa   diagV4 size=148 valid=True steps=257000000 moves=555944 end(n=35,cost=0)
+  65.4s explore cfg3 sa   V4     size=148 valid=True steps=206000000 moves=566944 end(n=32,cost=0)
+ 119.1s main    cfg1 tabu V4     size=156 valid=True steps=4794000 moves=4794000 end(n=40,cost=18)
+ 119.1s main    cfg0 sa   V4     size=148 valid=True steps=525000000 moves=1334524 end(n=36,cost=0)
+ 172.8s main    cfg1 tabu V4     size=148 valid=True steps=4824000 moves=4824000 end(n=38,cost=9)
+ 172.8s main    cfg1 tabu V4     size=156 valid=True steps=4638000 moves=4638000 end(n=40,cost=19)
+ 226.4s main    cfg1 tabu V4     size=152 valid=True steps=5480000 moves=5480000 end(n=39,cost=13)
+ 226.4s main    cfg0 sa   V4     size=152 valid=True steps=719000000 moves=1508289 end(n=38,cost=0)
+ 280.0s main    cfg1 tabu V4     size=152 valid=True steps=5614000 moves=5614000 end(n=39,cost=15)
+ 280.0s main    cfg4 sa   V4     size=156 valid=True steps=1349000000 moves=518457 end(n=39,cost=0)
+by config: {0: 152, 1: 156, 2: 148, 3: 148, 4: 156}
+FINAL size 156 valid True time 280.1
+points [[0,26],[0,31],[0,35],[0,64],[0,68],[0,73],[1,6],[1,24],[1,37],[1,62],[1,75],[1,93],[2,18],[2,24],[2,75],[2,81],[3,7],[3,92],[4,8],[4,30],[4,36],[4,63],[4,69],[4,91],[5,17],[5,30],[5,69],[5,82],[6,28],[6,40],[6,41],[6,58],[6,59],[6,71],[7,2],[7,16],[7,83],[7,97],[10,4],[10,95],[11,38],[11,61],[14,2],[14,3],[14,96],[14,97],[16,4],[16,95],[21,3],[21,96],[22,5],[22,94],[26,17],[26,82],[27,1],[27,8],[27,91],[27,98],[29,3],[29,96],[30,1],[30,98],[34,16],[34,83],[35,7],[35,14],[35,85],[35,92],[40,4],[40,95],[43,10],[43,89],[44,0],[44,99],[45,0],[45,99],[47,5],[47,94],[52,5],[52,94],[54,0],[54,99],[55,0],[55,99],[56,10],[56,89],[59,4],[59,95],[64,7],[64,14],[64,85],[64,92],[65,16],[65,83],[69,1],[69,98],[70,3],[70,96],[72,1],[72,8],[72,91],[72,98],[73,17],[73,82],[77,5],[77,94],[78,3],[78,96],[83,4],[83,95],[85,2],[85,3],[85,96],[85,97],[88,38],[88,61],[89,4],[89,95],[92,2],[92,16],[92,83],[92,97],[93,28],[93,40],[93,41],[93,58],[93,59],[93,71],[94,17],[94,30],[94,69],[94,82],[95,8],[95,30],[95,36],[95,63],[95,69],[95,91],[96,7],[96,92],[97,18],[97,24],[97,75],[97,81],[98,6],[98,24],[98,37],[98,62],[98,75],[98,93],[99,26],[99,31],[99,35],[99,64],[99,68],[99,73]]
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT d73f6359a5b5

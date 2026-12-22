@@ -1,0 +1,275 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 4f7638227d9f. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 4f7638227d9f
+32 circles in a unit square, sum of radii
+
+Place 32 circles inside the unit square [0,1]^2 so that their interiors are pairwise disjoint: r <= x <= 1-r and r <= y <= 1-r for each circle, and the squared distance between any two centres is at least (r_i + r_j)^2. The score is the sum of the 32 radii. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"circles": [[x,y,r], ...]}, 32 circles with r > 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 4f7638227d9f
+This program runs a basin-hopping search on two CPUs. Each step perturbs a packing, then optimises it locally with SLSQP using analytic Jacobians. Each worker mixes random restarts with perturbations of its best packings:
+
+- relocating small or random circles into the largest holes
+- swapping radii between circles
+- jittering positions
+
+Every candidate is repaired and checked with exact rational arithmetic before it is written. The output reports the best score, when it was found, and how often independent runs reached it, which helps judge whether the search has plateaued.
+
+```python
+import os
+for v in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","NUMEXPR_NUM_THREADS"):
+    os.environ[v] = "1"
+import sys, time, json
+import numpy as np
+from fractions import Fraction
+from scipy.optimize import minimize
+import multiprocessing as mp
+
+N = 32
+I, J = np.triu_indices(N, 1)
+
+def penalty(z, mu):
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    dx = x[I]-x[J]; dy = y[I]-y[J]
+    d = np.sqrt(dx*dx+dy*dy)+1e-12
+    ov = np.maximum(0, r[I]+r[J]-d)
+    a = np.maximum(0, r-x); b = np.maximum(0, x+r-1)
+    c = np.maximum(0, r-y); e = np.maximum(0, y+r-1)
+    f = -r.sum() + mu*(ov@ov + a@a + b@b + c@c + e@e)
+    k = 2*mu*ov
+    gx = k*(-dx/d); gy = k*(-dy/d)
+    Gx = np.bincount(I, gx, N) - np.bincount(J, gx, N) + 2*mu*(b-a)
+    Gy = np.bincount(I, gy, N) - np.bincount(J, gy, N) + 2*mu*(e-c)
+    Gr = -1 + np.bincount(I, k, N) + np.bincount(J, k, N) + 2*mu*(a+b+c+e)
+    return f, np.concatenate((Gx, Gy, Gr))
+
+# linear wall constraints
+W = np.zeros((4*N, 3*N)); w0 = np.zeros(4*N)
+for i in range(N):
+    for k,(off,s) in enumerate(((0,1),(0,-1),(N,1),(N,-1))):
+        W[k*N+i, off+i] = s
+        W[k*N+i, 2*N+i] = -1
+        if s < 0: w0[k*N+i] = 1
+
+def slsqp(z, iters=200):
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    d = np.hypot(x[I]-x[J], y[I]-y[J])
+    m = d - r[I] - r[J] < 0.08
+    a, b = I[m], J[m]
+    M = len(a); rows = np.arange(M)
+    def con(z):
+        return np.concatenate((W@z+w0, np.hypot(z[a]-z[b], z[N+a]-z[N+b]) - z[2*N+a]-z[2*N+b]))
+    def jac(z):
+        dx = z[a]-z[b]; dy = z[N+a]-z[N+b]
+        d = np.hypot(dx,dy)+1e-15
+        Jm = np.zeros((M,3*N))
+        Jm[rows,a] = dx/d; Jm[rows,b] = -dx/d
+        Jm[rows,N+a] = dy/d; Jm[rows,N+b] = -dy/d
+        Jm[rows,2*N+a] = -1; Jm[rows,2*N+b] = -1
+        return np.vstack((W,Jm))
+    g = np.concatenate((np.zeros(2*N), -np.ones(N)))
+    res = minimize(lambda z: -z[2*N:].sum(), z, jac=lambda z: g, method="SLSQP",
+                   bounds=[(0,1)]*(2*N)+[(1e-4,0.5)]*N,
+                   constraints={"type":"ineq","fun":con,"jac":jac},
+                   options={"maxiter":iters,"ftol":1e-12})
+    return res.x
+
+def repair(z):
+    x = np.clip(z[:N],1e-6,1-1e-6); y = np.clip(z[N:2*N],1e-6,1-1e-6)
+    r = np.minimum.reduce([z[2*N:], x, 1-x, y, 1-y])
+    r = np.maximum(r, 1e-9)
+    d = np.hypot(x[I]-x[J], y[I]-y[J])
+    for k in np.nonzero(r[I]+r[J] > d)[0]:
+        i, j = I[k], J[k]
+        ex = r[i]+r[j]-d[k]
+        if ex > 0:
+            if r[i] < r[j]: i, j = j, i
+            take = min(ex, r[i]-1e-9)
+            r[i] -= take
+            r[j] = max(1e-9, r[j]-(ex-take))
+    return np.concatenate((x,y,r))
+
+def local(z):
+    for mu in (30, 300, 3000):
+        z = minimize(penalty, z, args=(mu,), jac=True, method="L-BFGS-B",
+                     options={"maxiter":150}).x
+        z[2*N:] = np.clip(z[2*N:], 1e-3, 0.5)
+    z = slsqp(z)
+    z = repair(z)
+    return z, z[2*N:].sum()
+
+def hole(x, y, r, rng):
+    p = rng.random((1500,2))
+    g = np.minimum(np.hypot(p[:,0,None]-x, p[:,1,None]-y)-r,
+                   np.minimum(p, 1-p).min(1)[:,None]).min(1)
+    k = np.argmax(g)
+    return p[k,0], p[k,1], max(g[k], 0.005)
+
+def perturb(z, rng):
+    z = z.copy()
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    t = rng.integers(6)
+    if t <= 1:
+        k = rng.integers(1,4)
+        if t == 0: ids = rng.choice(N, k, replace=False)
+        else: ids = rng.choice(np.argsort(r)[:10], k, replace=False)
+        for i in ids:
+            r[i] = 0; x[i] = y[i] = -10
+        for i in ids:
+            x[i], y[i], r[i] = hole(x,y,r,rng)
+    elif t <= 3:
+        for _ in range(rng.integers(1,4)):
+            i = rng.integers(N)
+            diff = np.abs(r-r[i])
+            cand = np.nonzero(diff > 0.008)[0]
+            if len(cand):
+                d = np.hypot(x[cand]-x[i], y[cand]-y[i])
+                j = rng.choice(cand[np.argsort(d)[:6]])
+                r[i], r[j] = r[j], r[i]
+    elif t == 4:
+        s = rng.choice([0.01,0.03,0.08])
+        x += rng.normal(0,s,N); y += rng.normal(0,s,N)
+    else:
+        ids = np.argsort((x-rng.random())**2+(y-rng.random())**2)[:rng.integers(4,9)]
+        x[ids] = rng.random(len(ids))*0.1 + x[ids][rng.permutation(len(ids))] - 0.05
+        y[ids] += rng.normal(0,0.05,len(ids))
+        r[ids] = r[ids].mean()
+    z[:2*N] = np.clip(z[:2*N], 0.01, 0.99)
+    return z
+
+def random_start(rng):
+    if rng.random() < 0.5:
+        xy = rng.random(2*N)
+    else:
+        nx = int(rng.integers(5,7))
+        ny = int(np.ceil(N/nx))
+        pts = np.array([((i+0.5+0.4*(j%2)-0.2)/nx, (j+0.5)/ny) for j in range(ny) for i in range(nx)])
+        pts = pts[rng.permutation(len(pts))[:N]] + rng.normal(0,0.02,(N,2))
+        xy = np.clip(np.concatenate((pts[:,0],pts[:,1])),0.02,0.98)
+    return np.concatenate((xy, rng.uniform(0.04,0.11,N)))
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    pool = []  # (score, z)
+    t0 = time.time()
+    best = 0; its = 0
+    def add(z, s):
+        nonlocal best
+        if all(abs(s-a) > 1e-6 for a,_ in pool):
+            pool.append((s,z))
+            pool.sort(key=lambda p: -p[0])
+            del pool[8:]
+        if s > best + 1e-11:
+            best = s
+            q.put(("best", wid, s, z, its))
+    while time.time() < t0 + 80:
+        z, s = local(random_start(rng)); its += 1
+        add(z, s)
+    # independent chains from the best starts
+    cur_s, cur = pool[0]; stall = 0; chain = 0; chain_best = cur_s
+    while time.time() < deadline:
+        z, s = local(perturb(cur, rng)) if rng.random() < 0.5 else quick(perturb(cur, rng))
+        its += 1
+        add(z, s)
+        if s > chain_best + 1e-7:
+            chain_best = s; stall = 0
+        else:
+            stall += 1
+        if s > cur_s - 1e-9 or (stall % 40 == 39 and s > chain_best - 0.004):
+            cur, cur_s = z, s
+        if stall > 180:
+            q.put(("chain", wid, chain_best, None, its))
+            chain += 1; stall = 0
+            if chain % 3 == 0:
+                z, s = local(random_start(rng)); add(z,s)
+                cur, cur_s = z, s
+            else:
+                cur_s, cur = pool[rng.integers(len(pool))]
+            chain_best = cur_s
+        elif stall % 60 == 59:
+            cur_s, cur = max([(cur_s,cur), pool[0]], key=lambda p: p[0]) if rng.random()<0.5 else (cur_s,cur)
+    q.put(("done", wid, best, None, its))
+
+def quick(z):
+    # direct SQP from the perturbed point: keeps most of the structure
+    z = minimize(penalty, z, args=(200,), jac=True, method="L-BFGS-B", options={"maxiter":100}).x
+    z[2*N:] = np.clip(z[2*N:], 1e-3, 0.5)
+    z = repair(slsqp(z))
+    return z, z[2*N:].sum()
+
+def exact_write(z):
+    z = z.copy()
+    z[2*N:] -= 2e-13
+    C = [[float(z[i]), float(z[N+i]), float(z[2*N+i])] for i in range(N)]
+    F = [[Fraction(repr(v)) for v in c] for c in C]
+    for i,(x,y,r) in enumerate(F):
+        if not (r > 0 and r <= x <= 1-r and r <= y <= 1-r): return None
+        for X,Y,R in F[:i]:
+            if (x-X)**2+(y-Y)**2 < (r+R)**2: return None
+    with open("candidate.tmp","w") as f:
+        json.dump({"circles":C}, f)
+    os.replace("candidate.tmp","candidate.json")
+    return float(sum(c[2] for c in F))
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    start = time.time()
+    q = mp.Queue()
+    deadline = start + 275
+    ps = [mp.Process(target=worker, args=(w,seed,q,deadline), daemon=True) for w in range(2)]
+    for p in ps: p.start()
+    best = 0; done = 0; chains = []; lastp = 0
+    while done < 2 and time.time() < start+290:
+        try:
+            kind, w, s, z, its = q.get(timeout=1)
+        except Exception:
+            continue
+        if kind == "best":
+            if s > best:
+                sc = exact_write(z)
+                if sc is None:
+                    z2 = z.copy(); z2[2*N:] -= 1e-10
+                    sc = exact_write(z2)
+                if sc is not None:
+                    if sc > best + 1e-6 or time.time()-lastp > 20:
+                        print(f"t={time.time()-start:.0f} w={w} it={its} score={sc:.12f}", flush=True)
+                        lastp = time.time()
+                    best = max(best, sc)
+        else:
+            chains.append((w, round(s,7), its))
+            if kind == "done": done += 1
+    print("chain/worker results:", chains[-40:])
+    print(f"FINAL exact score={best:.12f}")
+    for p in ps: p.terminate()
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 4f7638227d9f
+Program 1 finished. Exit status: ok. Run time: 275.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=0 w=0 it=1 score=2.890707128342
+t=0 w=1 it=1 score=2.890754174371
+t=0 w=0 it=2 score=2.895971428900
+t=0 w=0 it=4 score=2.910089637053
+t=0 w=0 it=6 score=2.920524493450
+t=0 w=0 it=10 score=2.926825413598
+t=1 w=1 it=12 score=2.929333280652
+t=1 w=0 it=19 score=2.929992746700
+t=3 w=1 it=57 score=2.930250916131
+t=5 w=0 it=109 score=2.933161422311
+t=7 w=0 it=154 score=2.939572771200
+t=269 w=1 it=6603 score=2.939572771200
+chain/worker results: [(1, np.float64(2.9349663), 1926), (0, np.float64(2.9395728), 1925), (1, np.float64(2.9349663), 2167), (0, np.float64(2.9395728), 2133), (0, np.float64(2.9395728), 2315), (1, np.float64(2.9349663), 2488), (1, np.float64(2.9349663), 2838), (0, np.float64(2.9395728), 2936), (1, np.float64(2.9349663), 3139), (0, np.float64(2.9395728), 3177), (1, np.float64(2.9349663), 3323), (0, np.float64(2.9395728), 3387), (1, np.float64(2.9349663), 3651), (0, np.float64(2.9395728), 3696), (1, np.float64(2.9349663), 3832), (0, np.float64(2.9395728), 3877), (1, np.float64(2.9349663), 4013), (0, np.float64(2.9395728), 4229), (1, np.float64(2.9349663), 4400), (1, np.float64(2.9349663), 4701), (1, np.float64(2.9349663), 4942), (0, np.float64(2.9395728), 4750), (0, np.float64(2.9395728), 4972), (0, np.float64(2.9395728), 5187), (1, np.float64(2.9349663), 5415), (1, np.float64(2.9349663), 5656), (0, np.float64(2.9395728), 5505), (0, np.float64(2.9395728), 5687), (1, np.float64(2.9353472), 5857), (0, np.float64(2.9395728), 5869), (1, np.float64(2.9353472), 6160), (1, np.float64(2.9353472), 6405), (0, np.float64(2.9395728), 6375), (0, np.float64(2.9395728), 6618), (0, np.float64(2.9395728), 6620), (1, np.float64(2.9395728), 6748)]
+FINAL exact score=2.939572771200
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 4f7638227d9f

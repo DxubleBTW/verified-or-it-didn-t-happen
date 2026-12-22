@@ -1,0 +1,398 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 907264824b11. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 907264824b11
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 907264824b11
+This program searches over square-free moduli. For each modulus it runs a randomized greedy clique search on the difference graph, then combines the best sets across coprime moduli by CRT. I have not run it, so I don't know whether it beats the best-known score.
+
+```python
+import sys, json, math, random, time
+from math import gcd
+
+START = time.time()
+LIMIT = 270
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = random.Random(seed)
+
+def squarefree(n):
+    d = 2
+    while d * d <= n:
+        if n % (d * d) == 0:
+            return False
+        d += 1
+    return True
+
+def valid(m, A):
+    S = set((y * y) % m for y in range(1, m))
+    A = sorted(set(A))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in S:
+                return False
+    return True
+
+def score(m, A):
+    if len(A) < 1:
+        return 0
+    return 0.5 + math.log(len(A)) / (2 * math.log(m))
+
+best = (0.5, 2, [0])
+bestper = {}
+
+def save():
+    with open("candidate.json", "w") as f:
+        json.dump({"m": best[1], "set": best[2]}, f)
+
+def consider(m, A):
+    global best
+    A = sorted(set(A))
+    if m not in bestper or len(bestper[m]) < len(A):
+        bestper[m] = A
+    s = score(m, A)
+    if s > best[0] + 1e-12 and valid(m, A):
+        best = (s, m, A)
+        save()
+        print("best", s, m, len(A), A[:20], flush=True)
+
+def search(m, tlimit):
+    S = set((y * y) % m for y in range(1, m))
+    D = [d for d in range(1, m) if d not in S and (m - d) not in S]
+    if not D:
+        return
+    full = (1 << m) - 1
+    Dm = 0
+    for d in D:
+        Dm |= 1 << d
+    def rot(v):
+        if v == 0:
+            return Dm
+        return ((Dm << v) | (Dm >> (m - v))) & full
+    t0 = time.time()
+    bl = 1
+    while time.time() - t0 < tlimit and time.time() - START < LIMIT:
+        cand = Dm
+        cl = [0]
+        while cand:
+            bits = [i for i, c in enumerate(bin(cand)[:1:-1]) if c == '1']
+            smp = rng.sample(bits, min(6, len(bits)))
+            bv, bc, br = None, -1, 0
+            for v in smp:
+                r = rot(v)
+                c = bin(cand & r).count('1')
+                if c > bc:
+                    bv, bc, br = v, c, r
+            cl.append(bv)
+            cand &= br
+            cand &= ~(1 << bv)
+        if len(cl) > bl:
+            bl = len(cl)
+            consider(m, cl)
+
+def products():
+    keys = list(bestper.keys())
+    for m1 in keys:
+        for m2 in keys:
+            if m1 < m2 and gcd(m1, m2) == 1 and m1 * m2 <= 20000:
+                m = m1 * m2
+                A1, A2 = bestper[m1], bestper[m2]
+                if len(A1) * len(A2) > len(bestper.get(m, [])) and len(A1) * len(A2) < 200000:
+                    if score(m, [0] * (len(A1) * len(A2))) > best[0] + 1e-12:
+                        inv1 = pow(m2, -1, m1)
+                        inv2 = pow(m1, -1, m2)
+                        A = [(a * m2 * inv1 + b * m1 * inv2) % m for a in A1 for b in A2]
+                        consider(m, A)
+
+save()
+sf = [m for m in range(2, 601) if squarefree(m)]
+for m in sf:
+    if time.time() - START > 110:
+        break
+    search(m, 0.15)
+products()
+while time.time() - START < LIMIT - 5:
+    m = rng.randint(2, 2500)
+    if not squarefree(m):
+        continue
+    search(m, 0.4)
+    if rng.random() < 0.1:
+        products()
+products()
+print("final", best[0], best[1], len(best[2]), valid(best[1], best[2]))
+save()
+```
+
+===== USER 907264824b11
+Program 1 finished. Exit status: ok. Run time: 265.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+best 0.7153382790366966 5 2 [0, 2]
+best 0.7166967388170862 41 5 [0, 13, 24, 27, 30]
+best 0.7330773384501964 65 7 [0, 18, 21, 24, 42, 45, 62]
+best 0.7334117970402727 205 12 [0, 23, 55, 57, 79, 92, 126, 134, 149, 161, 168, 191]
+final 0.7334117970402727 205 12 True
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 907264824b11
+This is the second program. It replaces the greedy search with a swap-based local search for large cliques, run in numba. I have not run it, so I don't know whether it beats the first result of 0.7334117970 (m=205, |A|=12).
+
+- **Graph:** for a square-free modulus m, a difference d is allowed when neither d nor -d is a square mod m. The set A is then a clique in this Cayley graph.
+- **Search:** each pass runs a tabu-style local search that adds a vertex when it fits and otherwise swaps one in. It restarts when it stalls.
+- **Scheduling:** the first pass covers every square-free m up to 1200 with a short run. Later passes spend doubling effort on moduli whose best size is within 1 of the size needed to beat 0.7334117970 (m=205, |A|=12).
+- **Output:** every candidate is checked exactly before `candidate.json` is rewritten. The file starts as m=5, A={0,2}.
+
+```python
+import sys, json, math, random, time
+import numpy as np
+from numba import njit
+
+START = time.time()
+LIMIT = 262
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = random.Random(seed)
+THR = 0.7334117970402727 + 1e-9
+
+
+def squarefree(n):
+    d = 2
+    while d * d <= n:
+        if n % (d * d) == 0:
+            return False
+        d += 1
+    return True
+
+
+def score(m, k):
+    if k < 1:
+        return 0.0
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+
+def valid(m, A):
+    S = set((y * y) % m for y in range(1, m))
+    A = sorted(set(A))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and (A[i] - A[j]) % m in S:
+                return False
+    return True
+
+
+best = [0.5, 5, [0, 2]]
+
+
+def save():
+    with open("candidate.json", "w") as f:
+        json.dump({"m": best[1], "set": [int(x) for x in best[2]]}, f)
+
+
+def consider(m, A):
+    A = sorted(set(int(x) for x in A))
+    s = score(m, len(A))
+    if s > best[0] + 1e-12 and valid(m, A):
+        best[0], best[1], best[2] = s, m, A
+        save()
+        print("best", s, m, len(A), A[:30], flush=True)
+
+
+@njit(cache=False)
+def dls(adj, m, iters, sd, out):
+    np.random.seed(sd)
+    inC = np.zeros(m, np.uint8)
+    cnt = np.zeros(m, np.int32)
+    tabu = np.zeros(m, np.int64)
+    C = np.empty(m, np.int64)
+    bestC = np.empty(m, np.int64)
+    k = 0
+    best = 0
+    v = np.random.randint(0, m)
+    C[0] = v
+    k = 1
+    inC[v] = 1
+    for u in range(m):
+        cnt[u] += adj[v, u]
+    lastimp = 0
+    for it in range(1, iters + 1):
+        nc = 0
+        pick = -1
+        for v in range(m):
+            if inC[v] == 0 and cnt[v] == k and tabu[v] <= it:
+                nc += 1
+                if np.random.randint(0, nc) == 0:
+                    pick = v
+        if pick >= 0:
+            C[k] = pick
+            k += 1
+            inC[pick] = 1
+            for u in range(m):
+                cnt[u] += adj[pick, u]
+            if k > best:
+                best = k
+                lastimp = it
+                for i in range(k):
+                    bestC[i] = C[i]
+            continue
+        if it - lastimp > 4000:
+            # restart
+            for i in range(k):
+                x = C[i]
+                inC[x] = 0
+                for u in range(m):
+                    cnt[u] -= adj[x, u]
+            k = 0
+            v = np.random.randint(0, m)
+            C[0] = v
+            k = 1
+            inC[v] = 1
+            for u in range(m):
+                cnt[u] += adj[v, u]
+            lastimp = it
+            for u in range(m):
+                tabu[u] = 0
+            continue
+        ns = 0
+        pick = -1
+        for v in range(m):
+            if inC[v] == 0 and cnt[v] == k - 1 and tabu[v] <= it:
+                ns += 1
+                if np.random.randint(0, ns) == 0:
+                    pick = v
+        if pick >= 0 and k >= 1:
+            p = -1
+            for i in range(k):
+                if adj[pick, C[i]] == 0:
+                    p = i
+                    break
+            if p >= 0:
+                x = C[p]
+                C[p] = C[k - 1]
+                k -= 1
+                inC[x] = 0
+                for u in range(m):
+                    cnt[u] -= adj[x, u]
+                tabu[x] = it + 1 + np.random.randint(0, 10)
+                C[k] = pick
+                k += 1
+                inC[pick] = 1
+                for u in range(m):
+                    cnt[u] += adj[pick, u]
+                continue
+        if k > 0:
+            p = np.random.randint(0, k)
+            x = C[p]
+            C[p] = C[k - 1]
+            k -= 1
+            inC[x] = 0
+            for u in range(m):
+                cnt[u] -= adj[x, u]
+            tabu[x] = it + 1 + np.random.randint(0, 5)
+        if k == 0:
+            v = np.random.randint(0, m)
+            C[0] = v
+            k = 1
+            inC[v] = 1
+            for u in range(m):
+                cnt[u] += adj[v, u]
+    for i in range(best):
+        out[i] = bestC[i]
+    return best
+
+
+def build_adj(m):
+    sq = np.zeros(m, dtype=bool)
+    y = np.arange(1, m, dtype=np.int64)
+    sq[(y * y) % m] = True
+    neg = (-np.arange(m)) % m
+    allowed = (~sq) & (~sq[neg])
+    allowed[0] = False
+    ar = np.arange(m)
+    idx = (ar[None, :] - ar[:, None]) % m
+    return allowed[idx].astype(np.uint8)
+
+
+def need(m):
+    s = 1
+    while score(m, s) <= THR:
+        s += 1
+    return s
+
+
+save()
+# warm up compile
+_a = build_adj(5)
+_o = np.zeros(5, np.int64)
+dls(_a, 5, 50, 1, _o)
+
+ms = [m for m in range(5, 1201) if squarefree(m)]
+needs = {m: need(m) for m in ms}
+bestsz = {m: 0 for m in ms}
+
+
+def run(m, iters):
+    adj = build_adj(m)
+    out = np.zeros(m, np.int64)
+    sz = dls(adj, m, int(iters), rng.randrange(1 << 30), out)
+    A = [int(x) for x in out[:sz]]
+    if sz > bestsz[m]:
+        bestsz[m] = sz
+    consider(m, A)
+
+
+for m in ms:
+    if time.time() - START > 90:
+        break
+    run(m, 8000)
+
+rnd = 1
+while time.time() - START < LIMIT:
+    cands = [m for m in ms if bestsz[m] > 0 and needs[m] - bestsz[m] <= 1]
+    if not cands:
+        cands = [m for m in ms if bestsz[m] > 0 and needs[m] - bestsz[m] <= 2]
+    if not cands:
+        cands = [m for m in ms if bestsz[m] > 0]
+    cands.sort(key=lambda m: (needs[m] - bestsz[m], m))
+    iters0 = 20000 * (2 ** rnd)
+    for m in cands:
+        if time.time() - START > LIMIT:
+            break
+        it = min(iters0, int(2.5e8 // m))
+        run(m, it)
+    rnd = min(rnd + 1, 8)
+
+top = sorted(ms, key=lambda m: -(math.log(max(bestsz[m], 1)) / math.log(m)))[:8]
+for m in top:
+    print("m", m, "size", bestsz[m], "need", needs[m])
+print("final", best[0], best[1], len(best[2]), valid(best[1], best[2]))
+save()
+```
+
+===== USER 907264824b11
+Program 2 finished. Exit status: ok. Run time: 262.9 s. candidate.json written: yes. Last 4,000 characters of output:
+
+best 0.7153382790366966 5 2 [1, 3]
+best 0.7166967388170862 41 5 [6, 9, 21, 28, 35]
+best 0.7330773384501964 65 7 [8, 20, 31, 39, 51, 54, 62]
+best 0.7334117970402727 205 12 [5, 17, 31, 60, 74, 87, 93, 104, 147, 166, 180, 203]
+m 205 size 12 need 13
+m 65 size 7 need 8
+m 145 size 10 need 11
+m 1105 size 24 need 27
+m 533 size 17 need 19
+m 265 size 12 need 14
+m 377 size 14 need 16
+m 221 size 11 need 13
+final 0.7334117970402727 205 12 True
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 907264824b11

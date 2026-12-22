@@ -1,0 +1,935 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 61fd30a688ea. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 61fd30a688ea
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 34. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 61fd30a688ea
+The program runs a local search for large point sets, with exact integer arithmetic throughout.
+
+**Test used.** Lift each point to (x, y, z, x²+y²+z², 1). Five points lie on a common sphere or plane exactly when the lifted 5×5 determinant is zero.
+
+**Search method.**
+- For every grid point, it keeps a count of how many 4-subsets of the current set have a sphere or plane passing through that point. A point can be added only if its count is 0.
+- Each sphere or plane is scanned by solving for z over the 144 (x, y) columns, which is much faster than testing all 1728 points.
+- It repeatedly removes a few points and greedily refills, keeping the change if the set does not get smaller.
+- It also searches sets that are invariant under various symmetry groups of the cube. It first tries all the groups briefly, then spends the remaining time on the most promising ones.
+- Two processes run in parallel. Every new best set is verified independently before it is written.
+
+```python
+import sys, time, json, random, itertools
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+
+N = 12
+P = np.array([(x, y, z, x*x+y*y+z*z) for x in range(N) for y in range(N) for z in range(N)], dtype=np.int64)
+
+@njit
+def apply(S, m, p, cnt, sign, P):
+    bad = 0
+    px, py, pz, pw = P[p,0], P[p,1], P[p,2], P[p,3]
+    for i in range(m-2):
+        a = S[i]
+        ax = P[a,0]-px; ay = P[a,1]-py; az = P[a,2]-pz; aw = P[a,3]-pw
+        for j in range(i+1, m-1):
+            b = S[j]
+            bx = P[b,0]-px; by = P[b,1]-py; bz = P[b,2]-pz; bw = P[b,3]-pw
+            xy = ax*by-ay*bx; xz = ax*bz-az*bx; xw = ax*bw-aw*bx
+            yz = ay*bz-az*by; yw = ay*bw-aw*by; zw = az*bw-aw*bz
+            for k in range(j+1, m):
+                c = S[k]
+                cx = P[c,0]-px; cy = P[c,1]-py; cz = P[c,2]-pz; cw = P[c,3]-pw
+                # normal n with n.(q-p)=0
+                B = cy*zw - cz*yw + cw*yz
+                C = -(cx*zw - cz*xw + cw*xz)
+                D = cx*yw - cy*xw + cw*xy
+                A = -(cx*yz - cy*xz + cz*xy)
+                if A == 0 and B == 0 and C == 0 and D == 0:
+                    bad = 1
+                    for q in range(1728):
+                        cnt[q] += sign
+                    continue
+                E = -(A*pw + B*px + C*py + D*pz)
+                if A < 0:
+                    A = -A; B = -B; C = -C; D = -D; E = -E
+                if A != 0:
+                    inv = 0.5 / A
+                    for x in range(12):
+                        base = A*x*x + B*x + E
+                        for y in range(12):
+                            K = base + A*y*y + C*y
+                            disc = D*D - 4*A*K
+                            if disc < 0:
+                                continue
+                            s = int(np.sqrt(float(disc)) + 0.5)
+                            if s*s != disc:
+                                continue
+                            t = -D + s
+                            z = int(t*inv)
+                            if z >= 0 and z < 12 and 2*A*z == t:
+                                cnt[x*144+y*12+z] += sign
+                            if s != 0:
+                                t = -D - s
+                                z = int(t*inv)
+                                if z >= 0 and z < 12 and 2*A*z == t:
+                                    cnt[x*144+y*12+z] += sign
+                else:
+                    for x in range(12):
+                        for y in range(12):
+                            K = B*x + C*y + E
+                            if D != 0:
+                                if (-K) % D == 0:
+                                    z = (-K)//D
+                                    if z >= 0 and z < 12:
+                                        cnt[x*144+y*12+z] += sign
+                            elif K == 0:
+                                for z in range(12):
+                                    cnt[x*144+y*12+z] += sign
+    return bad
+
+@njit
+def remove_orb(S, m, orb, L, cnt, inS, P):
+    for t in range(L):
+        p = orb[t]
+        i = 0
+        while S[i] != p:
+            i += 1
+        S[i] = S[m-1]
+        m -= 1
+        inS[p] = False
+        apply(S, m, p, cnt, -1, P)
+    return m
+
+@njit
+def add_orb(S, m, orb, L, cnt, inS, P):
+    for t in range(L):
+        p = orb[t]
+        if cnt[p] != 0 or inS[p]:
+            if t > 0:
+                m = remove_orb(S, m, orb, t, cnt, inS, P)
+            return m, False
+        bad = apply(S, m, p, cnt, 1, P)
+        S[m] = p
+        m += 1
+        inS[p] = True
+        if bad:
+            m = remove_orb(S, m, orb, t+1, cnt, inS, P)
+            return m, False
+    return m, True
+
+def closure(gens):
+    G = [np.eye(3, dtype=int)]
+    seen = {G[0].tobytes()}
+    for g in G:
+        for h in gens:
+            k = np.array(h, dtype=int) @ g
+            if k.tobytes() not in seen:
+                seen.add(k.tobytes())
+                G.append(k)
+    return G
+
+I = [[-1,0,0],[0,-1,0],[0,0,-1]]
+C2 = [[-1,0,0],[0,-1,0],[0,0,1]]
+C2d = [[0,1,0],[1,0,0],[0,0,-1]]
+Md = [[0,1,0],[1,0,0],[0,0,1]]
+Mz = [[1,0,0],[0,1,0],[0,0,-1]]
+C3 = [[0,1,0],[0,0,1],[1,0,0]]
+S6 = [[0,-1,0],[0,0,-1],[-1,0,0]]
+C4 = [[0,-1,0],[1,0,0],[0,0,1]]
+S4 = [[0,-1,0],[1,0,0],[0,0,-1]]
+C2x = [[1,0,0],[0,-1,0],[0,0,-1]]
+GROUPS = {"1":[], "C2":[C2], "C3":[C3], "i":[I], "C2d":[C2d], "S4":[S4], "C4":[C4], "D2":[C2,C2x],
+          "Md":[Md], "Mz":[Mz], "D3":[C3,[[0,-1,0],[-1,0,0],[0,0,-1]]], "S6":[S6], "T":[C3,C2], "C3v":[C3,Md]}
+
+def orbits(name):
+    G = closure(GROUPS[name])
+    seen = set()
+    out = []
+    for i in range(1728):
+        if i in seen:
+            continue
+        u = 2*P[i,:3]-11
+        o = set()
+        for g in G:
+            v = (g@u+11)//2
+            o.add(int(v[0]*144+v[1]*12+v[2]))
+        seen |= o
+        out.append(sorted(o))
+    O = np.zeros((len(out), 24), dtype=np.int64)
+    L = np.zeros(len(out), dtype=np.int64)
+    for i, o in enumerate(out):
+        O[i,:len(o)] = o
+        L[i] = len(o)
+    return O, L
+
+class Search:
+    def __init__(self, name, rng):
+        self.O, self.L = orbits(name)
+        self.rng = rng
+        self.best = 0
+        self.bestsel = []
+        self.name = name
+        self.reset([])
+
+    def reset(self, sel):
+        self.S = np.zeros(200, dtype=np.int64)
+        self.m = 0
+        self.cnt = np.zeros(1728, dtype=np.int64)
+        self.inS = np.zeros(1728, dtype=np.bool_)
+        self.sel = []
+        for o in sel:
+            self.add(o)
+        self.fill()
+        self.stall = 0
+
+    def add(self, o):
+        self.m, ok = add_orb(self.S, self.m, self.O[o], self.L[o], self.cnt, self.inS, P)
+        if ok:
+            self.sel.append(o)
+        return ok
+
+    def fill(self, banned=()):
+        O, L = self.O, self.L
+        mask = np.arange(24)[None,:] < L[:,None]
+        cand = None
+        while True:
+            free = (self.cnt == 0) & ~self.inS
+            if cand is None:
+                cand = np.nonzero(np.all(free[O] | ~mask, axis=1))[0]
+            else:
+                cand = cand[np.all(free[O[cand]] | ~mask[cand], axis=1)]
+            c = cand[~np.isin(cand, banned)] if banned else cand
+            if len(c) == 0:
+                if banned:
+                    banned = ()
+                    continue
+                return
+            # favour small orbits mildly once crowded
+            o = int(c[self.rng.randrange(len(c))])
+            if not self.add(o):
+                cand = cand[cand != o]
+
+    def step(self):
+        if self.m > self.best:
+            self.best = self.m
+            self.bestsel = list(self.sel)
+        if not self.sel:
+            self.fill()
+            return
+        old = (self.S.copy(), self.m, self.cnt.copy(), self.inS.copy(), list(self.sel))
+        r = self.rng.random()
+        k = 1 if r < 0.45 else 2 if r < 0.85 else 3 if r < 0.96 else 5
+        k = min(k, len(self.sel))
+        out = self.rng.sample(self.sel, k)
+        for o in out:
+            self.m = remove_orb(self.S, self.m, self.O[o], self.L[o], self.cnt, self.inS, P)
+            self.sel.remove(o)
+        self.fill(out)
+        if self.m > old[1]:
+            self.stall = 0
+        else:
+            self.stall += 1
+        if self.m < old[1] and self.rng.random() > 0.004:
+            self.S, self.m, self.cnt, self.inS, self.sel = old
+        if self.m > self.best:
+            self.best = self.m
+            self.bestsel = list(self.sel)
+        if self.stall > 4000:
+            if self.rng.random() < 0.5:
+                self.reset([])
+            else:
+                keep = self.rng.sample(self.bestsel, int(len(self.bestsel)*0.6))
+                self.reset(keep)
+
+    def points(self):
+        return [[int(v) for v in P[p,:3]] for p in self.S[:self.m]]
+
+def worker(wid, seed, q, deadline):
+    rng = random.Random(seed*1000+wid)
+    names = list(GROUPS)[wid::2]
+    searches = {}
+    sent = 0
+    def run(s, dur):
+        nonlocal sent
+        end = min(time.time()+dur, deadline)
+        it = 0
+        while time.time() < end:
+            s.step()
+            it += 1
+            if s.best > sent:
+                sent = s.best
+                pts = [[int(v) for v in P[p,:3]] for o in s.bestsel for p in s.O[o,:s.L[o]]]
+                q.put(("best", s.name, pts))
+        return it
+    start = time.time()
+    screen = (deadline-start)*0.4/len(names)
+    for n in names:
+        s = searches[n] = Search(n, rng)
+        it = run(s, screen)
+        q.put(("log", f"w{wid} screen {n}: best {s.best} iters {it}"))
+    while time.time() < deadline-1:
+        rank = sorted(searches.values(), key=lambda s: (-s.best, rng.random()))
+        r = rng.random()
+        s = rank[0] if r < 0.5 else rank[1] if r < 0.75 else rank[2] if r < 0.9 else searches.get("1", rank[3])
+        it = run(s, 30)
+        q.put(("log", f"w{wid} more {s.name}: best {s.best} iters {it} t={time.time()-start:.0f}"))
+    q.put(("done",))
+
+def valid(pts):
+    L = [(x,y,z,x*x+y*y+z*z) for x,y,z in pts]
+    if len(set(L)) != len(L):
+        return False
+    A = np.array(L, dtype=np.int64)
+    n = len(L)
+    def det3(a,b,c):
+        return a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0])
+    for i,j,k,l in itertools.combinations(range(n-1), 4):
+        o = L[i]
+        a, b, c = ([L[t][d]-o[d] for d in range(4)] for t in (j,k,l))
+        nv = [(-1)**d*det3(*[[v[e] for e in range(4) if e != d] for v in (a,b,c)]) for d in range(4)]
+        rest = A[l+1:] - A[i]
+        if np.any(rest @ np.array(nv, dtype=np.int64) == 0):
+            return False
+    return True
+
+if __name__ == "__main__":
+    t0 = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    q = mp.Queue()
+    deadline = t0+285
+    ps = [mp.Process(target=worker, args=(w, seed, q, deadline), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 0
+    bestpts = []
+    bestname = ""
+    done = 0
+    while done < 2 and time.time() < t0+295:
+        try:
+            msg = q.get(timeout=1)
+        except Exception:
+            continue
+        if msg[0] == "done":
+            done += 1
+        elif msg[0] == "log":
+            print(msg[1], flush=True)
+        elif len(msg[2]) > best:
+            pts = msg[2]
+            if len(pts) < 30 or valid(pts):
+                best = len(pts)
+                bestpts = pts
+                bestname = msg[1]
+                with open("candidate.json", "w") as f:
+                    json.dump({"points": pts}, f)
+                print(f"new best {best} group {msg[1]} t={time.time()-t0:.0f}", flush=True)
+            else:
+                print("INVALID", len(pts), msg[1], flush=True)
+    print("FINAL", best, bestname, "valid", valid(bestpts))
+    print(json.dumps(bestpts, separators=(",",":")))
+```
+
+===== USER 61fd30a688ea
+Program 1 finished. Exit status: ok. Run time: 285.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+new best 25 group 1 t=2
+new best 26 group 1 t=2
+new best 27 group 1 t=2
+new best 28 group 1 t=2
+new best 29 group 1 t=2
+new best 30 group 1 t=3
+INVALID 31 1
+new best 32 group C2 t=13
+w0 screen 1: best 31 iters 3729
+w1 screen C2: best 32 iters 2041
+w1 screen i: best 30 iters 2063
+w0 screen C3: best 9 iters 503
+w1 screen S4: best 32 iters 1062
+w0 screen C2d: best 30 iters 1928
+w1 screen D2: best 28 iters 1228
+w0 screen C4: best 0 iters 1783
+w1 screen Mz: best 2 iters 399
+w0 screen Md: best 6 iters 326
+w1 screen S6: best 2 iters 1212
+w0 screen D3: best 2 iters 1213
+w1 screen C3v: best 6 iters 1403
+w0 screen T: best 4 iters 2736
+w1 more C2: best 32 iters 3172 t=146
+w0 more 1: best 31 iters 5706 t=146
+w1 more C2: best 32 iters 3020 t=176
+w0 more 1: best 31 iters 5897 t=176
+w1 more D2: best 28 iters 2223 t=206
+w0 more C2d: best 32 iters 3332 t=206
+w1 more S4: best 32 iters 1805 t=236
+w0 more C2d: best 32 iters 3131 t=236
+w1 more C2: best 32 iters 3103 t=266
+w0 more C2d: best 32 iters 3077 t=266
+w0 more 1: best 32 iters 3557 t=285
+w1 more S4: best 32 iters 1038 t=285
+FINAL 32 C2 valid True
+[[1,11,10],[10,0,10],[2,7,3],[9,4,3],[4,9,6],[7,2,6],[1,0,8],[10,11,8],[1,8,11],[10,3,11],[4,1,4],[7,10,4],[3,1,10],[8,10,10],[2,3,1],[9,8,1],[0,8,3],[11,3,3],[0,11,1],[11,0,1],[0,3,0],[11,8,0],[2,10,0],[9,1,0],[0,2,5],[11,9,5],[5,11,8],[6,0,8],[5,10,11],[6,1,11],[5,7,7],[6,4,7]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 61fd30a688ea
+This version keeps the same exact test and symmetry-restricted local search, but makes it much faster and searches more symmetry types.
+
+- **Cheap removal and undo.** The grid points hit by each quadruple's sphere or plane are stored when the quadruple is created. Removing points, or undoing a rejected move, then only replays those lists.
+- **Early rejection.** If removing some points doesn't free enough candidates to recover the size, the move is undone before any new spheres are computed.
+- **Faster sphere scans.** The scans are integer loops that numba can vectorize, and the whole move loop is compiled.
+- **More symmetry types.** It includes off-centre rotations, inversions and rotary reflections, which may reach sets the first program couldn't. It drops the groups that scored very low.
+- **Time allocation.** It screens all variants briefly, then gives most of the time to the best ones.
+
+```python
+import sys, time, json, random, itertools
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+
+NS = 56
+CAP = 320
+NQ = NS*(NS-1)*(NS-2)*(NS-3)//24
+P = np.array([(x, y, z, x*x+y*y+z*z) for x in range(12) for y in range(12) for z in range(12)], dtype=np.int64)
+CX = np.array([x for x in range(12) for y in range(12)], dtype=np.int32)
+CY = np.array([y for x in range(12) for y in range(12)], dtype=np.int32)
+CW = CX*CX+CY*CY
+
+@njit
+def qidx(a, b, c, d):
+    if a > b: a, b = b, a
+    if c > d: c, d = d, c
+    if a > c: a, c = c, a
+    if b > d: b, d = d, b
+    if b > c: b, c = c, b
+    return d*(d-1)*(d-2)*(d-3)//24 + c*(c-1)*(c-2)//6 + b*(b-1)//2 + a
+
+@njit
+def replay(s, act, m, cnt, H, HL, sign):
+    for i in range(m-2):
+        for j in range(i+1, m-1):
+            for k in range(j+1, m):
+                q = qidx(act[i], act[j], act[k], s)
+                for t in range(HL[q]):
+                    cnt[H[q, t]] += sign
+
+@njit
+def add_point(p, s, act, m, spt, cnt, H, HL, P, CX, CY, CW, K):
+    px = P[p,0]; py = P[p,1]; pz = P[p,2]; pw = P[p,3]
+    for i in range(m-2):
+        a = spt[act[i]]
+        ax = P[a,0]-px; ay = P[a,1]-py; az = P[a,2]-pz; aw = P[a,3]-pw
+        for j in range(i+1, m-1):
+            b = spt[act[j]]
+            bx = P[b,0]-px; by = P[b,1]-py; bz = P[b,2]-pz; bw = P[b,3]-pw
+            xy = ax*by-ay*bx; xz = ax*bz-az*bx; xw = ax*bw-aw*bx
+            yz = ay*bz-az*by; yw = ay*bw-aw*by; zw = az*bw-aw*bz
+            for k in range(j+1, m):
+                c = spt[act[k]]
+                cx = P[c,0]-px; cy = P[c,1]-py; cz = P[c,2]-pz; cw = P[c,3]-pw
+                B = cy*zw - cz*yw + cw*yz
+                C = -(cx*zw - cz*xw + cw*xz)
+                D = cx*yw - cy*xw + cw*xy
+                A = -(cx*yz - cy*xz + cz*xy)
+                if A == 0 and B == 0 and C == 0 and D == 0:
+                    # degenerate: undo the lists already applied
+                    stop = qidx(act[i], act[j], act[k], s)
+                    for i2 in range(m-2):
+                        for j2 in range(i2+1, m-1):
+                            for k2 in range(j2+1, m):
+                                q = qidx(act[i2], act[j2], act[k2], s)
+                                if q == stop:
+                                    return False
+                                for t in range(HL[q]):
+                                    cnt[H[q, t]] -= 1
+                E = -(A*pw + B*px + C*py + D*pz)
+                a32 = np.int32(A); b32 = np.int32(B); c32 = np.int32(C); e32 = np.int32(E)
+                for u in range(144):
+                    K[u] = a32*CW[u] + b32*CX[u] + c32*CY[u] + e32
+                q = qidx(act[i], act[j], act[k], s)
+                n = 0
+                for z in range(12):
+                    tg = np.int32(-(A*z*z + D*z))
+                    f = 0
+                    for u in range(144):
+                        f += (K[u] == tg)
+                    if f:
+                        for u in range(144):
+                            if K[u] == tg and n < CAP:
+                                h = u*12+z
+                                H[q, n] = h
+                                cnt[h] += 1
+                                n += 1
+                HL[q] = n
+    return True
+
+@njit
+def drop(s, act, meta, cnt, H, HL):
+    m = meta[0]
+    i = 0
+    while act[i] != s:
+        i += 1
+    for j in range(i, m-1):
+        act[j] = act[j+1]
+    m -= 1
+    meta[0] = m
+    replay(s, act, m, cnt, H, HL, -1)
+
+@njit
+def restore(s, act, meta, cnt, H, HL):
+    m = meta[0]
+    replay(s, act, m, cnt, H, HL, 1)
+    act[m] = s
+    meta[0] = m+1
+
+@njit
+def add_orbit(o, O, L, act, meta, spt, used, inpt, cnt, H, HL, oslot, P, CX, CY, CW, K):
+    for t in range(L[o]):
+        p = O[o, t]
+        ok = cnt[p] == 0 and not inpt[p]
+        s = 0
+        if ok:
+            while s < NS and used[s]:
+                s += 1
+            ok = s < NS
+        if ok:
+            spt[s] = p
+            ok = add_point(p, s, act, meta[0], spt, cnt, H, HL, P, CX, CY, CW, K)
+        if not ok:
+            for r in range(t-1, -1, -1):
+                v = oslot[o, r]
+                drop(v, act, meta, cnt, H, HL)
+                used[v] = False
+                inpt[spt[v]] = False
+            return False
+        act[meta[0]] = s
+        meta[0] += 1
+        used[s] = True
+        inpt[p] = True
+        oslot[o, t] = s
+    return True
+
+@njit
+def candidates(O, L, cnt, inpt, banned, cand):
+    n = 0
+    w = 0
+    for o in range(len(L)):
+        ok = True
+        for t in range(L[o]):
+            p = O[o, t]
+            if cnt[p] != 0 or inpt[p]:
+                ok = False
+                break
+        if ok:
+            bad = False
+            for r in range(len(banned)):
+                if banned[r] == o:
+                    bad = True
+            if not bad:
+                cand[n] = o
+                n += 1
+                w += L[o]
+    return n, w
+
+@njit
+def fill(cand, n, O, L, act, meta, spt, used, inpt, cnt, H, HL, oslot, sel, P, CX, CY, CW, K):
+    while n > 0:
+        r = np.random.randint(n)
+        o = cand[r]
+        if add_orbit(o, O, L, act, meta, spt, used, inpt, cnt, H, HL, oslot, P, CX, CY, CW, K):
+            sel[meta[1]] = o
+            meta[1] += 1
+        n2 = 0
+        for i in range(n):
+            c = cand[i]
+            if c == o:
+                continue
+            ok = True
+            for t in range(L[c]):
+                p = O[c, t]
+                if cnt[p] != 0 or inpt[p]:
+                    ok = False
+                    break
+            if ok:
+                cand[n2] = c
+                n2 += 1
+        n = n2
+
+@njit
+def run(iters, best, stall, O, L, act, meta, spt, used, inpt, cnt, H, HL, oslot, sel, P, CX, CY, CW, K, cand):
+    for it in range(iters):
+        if meta[0] > best:
+            return stall, True
+        ns = meta[1]
+        if ns == 0:
+            n, w = candidates(O, L, cnt, inpt, sel[:0], cand)
+            fill(cand, n, O, L, act, meta, spt, used, inpt, cnt, H, HL, oslot, sel, P, CX, CY, CW, K)
+            continue
+        oldm = meta[0]
+        r = np.random.random()
+        k = 1 if r < 0.4 else (2 if r < 0.82 else (3 if r < 0.96 else 5))
+        k = min(k, ns)
+        # move k random orbits to the tail of sel
+        for i in range(k):
+            j = np.random.randint(ns-i)
+            sel[j], sel[ns-1-i] = sel[ns-1-i], sel[j]
+        removed = sel[ns-k:ns].copy()
+        meta[1] = ns-k
+        lost = 0
+        for i in range(k):
+            o = removed[i]
+            for t in range(L[o]):
+                v = oslot[o, t]
+                drop(v, act, meta, cnt, H, HL)
+                inpt[spt[v]] = False
+                lost += 1
+        n, w = candidates(O, L, cnt, inpt, removed, cand)
+        down = np.random.random() < 0.0015
+        stall += 1
+        if w >= lost or down:
+            fill(cand, n, O, L, act, meta, spt, used, inpt, cnt, H, HL, oslot, sel, P, CX, CY, CW, K)
+        if meta[0] >= oldm or down:
+            if meta[0] > oldm:
+                stall = 0
+            # commit: release old slots
+            for i in range(k):
+                o = removed[i]
+                for t in range(L[o]):
+                    used[oslot[o, t]] = False
+            # oslot entries of re-added orbits are fresh slots; recompute usage
+            used[:] = False
+            for i in range(meta[0]):
+                used[act[i]] = True
+        else:
+            while meta[1] > ns-k:
+                meta[1] -= 1
+                o = sel[meta[1]]
+                for t in range(L[o]-1, -1, -1):
+                    v = oslot[o, t]
+                    drop(v, act, meta, cnt, H, HL)
+                    used[v] = False
+                    inpt[spt[v]] = False
+            # removed orbits were not re-added, so their oslot entries are intact
+            for i in range(k-1, -1, -1):
+                o = removed[i]
+                for t in range(L[o]-1, -1, -1):
+                    v = oslot[o, t]
+                    restore(v, act, meta, cnt, H, HL)
+                    inpt[spt[v]] = True
+            for i in range(k):
+                sel[meta[1]] = removed[i]
+                meta[1] += 1
+    return stall, False
+
+def closure(gens):
+    G = [np.eye(3, dtype=int)]
+    seen = {G[0].tobytes()}
+    for g in G:
+        for h in gens:
+            k = np.array(h, dtype=int) @ g
+            if k.tobytes() not in seen:
+                seen.add(k.tobytes())
+                G.append(k)
+    return G
+
+INV = [[-1,0,0],[0,-1,0],[0,0,-1]]
+C2 = [[-1,0,0],[0,-1,0],[0,0,1]]
+C2x = [[1,0,0],[0,-1,0],[0,0,-1]]
+C2d = [[0,1,0],[1,0,0],[0,0,-1]]
+S4 = [[0,-1,0],[1,0,0],[0,0,-1]]
+
+VARIANTS = [("1", [], (11,11,11))]
+for c in [(11,11),(10,10),(10,11),(12,12),(9,11),(9,9)]:
+    VARIANTS.append((f"C2{c}", [C2], (c[0],c[1],11)))
+for c in [(11,11,11),(10,11,11),(10,10,11),(10,10,10)]:
+    VARIANTS.append((f"inv{c}", [INV], c))
+for c in [(11,11,11),(11,11,10),(11,11,9),(10,10,11)]:
+    VARIANTS.append((f"C2d{c}", [C2d], c))
+for c in [(11,11,11),(11,11,10),(10,10,11),(10,10,10),(11,11,12)]:
+    VARIANTS.append((f"S4{c}", [S4], c))
+VARIANTS.append(("D2", [C2,C2x], (11,11,11)))
+
+def orbits(gens, centre):
+    G = closure(gens)
+    c = np.array(centre)
+    seen = set()
+    out = []
+    for i in range(1728):
+        if i in seen:
+            continue
+        u = 2*P[i,:3]-c
+        o = set()
+        ok = True
+        for g in G:
+            v = g@u+c
+            if np.any(v % 2) or np.any(v < 0) or np.any(v > 22):
+                ok = False
+                break
+            v //= 2
+            o.add(int(v[0]*144+v[1]*12+v[2]))
+        if not ok:
+            o = {i}
+        seen |= o
+        out.append(sorted(o))
+    O = np.zeros((len(out), 8), dtype=np.int64)
+    L = np.zeros(len(out), dtype=np.int64)
+    for i, o in enumerate(out):
+        O[i,:len(o)] = o
+        L[i] = len(o)
+    return O, L
+
+class Engine:
+    def __init__(self):
+        self.act = np.zeros(NS, dtype=np.int64)
+        self.meta = np.zeros(2, dtype=np.int64)
+        self.spt = np.zeros(NS, dtype=np.int64)
+        self.used = np.zeros(NS, dtype=np.bool_)
+        self.inpt = np.zeros(1728, dtype=np.bool_)
+        self.cnt = np.zeros(1728, dtype=np.int64)
+        self.H = np.zeros((NQ, CAP), dtype=np.int16)
+        self.HL = np.zeros(NQ, dtype=np.int16)
+        self.sel = np.zeros(NS, dtype=np.int64)
+        self.K = np.zeros(144, dtype=np.int32)
+        self.cand = np.zeros(1728, dtype=np.int64)
+
+    def load(self, O, L, start):
+        self.O, self.L = O, L
+        self.oslot = np.zeros((len(L), 8), dtype=np.int64)
+        for a in (self.meta, self.used, self.inpt, self.cnt):
+            a[:] = 0
+        for o in start:
+            if add_orbit(o, O, L, self.act, self.meta, self.spt, self.used, self.inpt, self.cnt,
+                         self.H, self.HL, self.oslot, P, CX, CY, CW, self.K):
+                self.sel[self.meta[1]] = o
+                self.meta[1] += 1
+
+    def go(self, iters, best, stall):
+        return run(iters, best, stall, self.O, self.L, self.act, self.meta, self.spt, self.used,
+                   self.inpt, self.cnt, self.H, self.HL, self.oslot, self.sel, P, CX, CY, CW, self.K, self.cand)
+
+    def points(self):
+        return [[int(v) for v in P[self.spt[self.act[i]],:3]] for i in range(self.meta[0])]
+
+def worker(wid, seed, q, deadline):
+    rng = random.Random(seed*1000+wid)
+    np.random.seed((seed*1000+wid) % (2**31))
+    E = Engine()
+    info = {}
+    gbest = 0
+    def session(i, dur):
+        nonlocal gbest
+        name, gens, c = VARIANTS[i]
+        d = info.setdefault(i, {"best": 0, "sel": [], "orb": orbits(gens, c)})
+        O, L = d["orb"]
+        E.load(O, L, d["sel"] if rng.random() < 0.5 else [])
+        end = min(time.time()+dur, deadline)
+        localbest = 0
+        stall = 0
+        while time.time() < end:
+            stall, found = E.go(100, localbest, stall)
+            if found:
+                localbest = int(E.meta[0])
+                stall = 0
+                if localbest > d["best"]:
+                    d["best"] = localbest
+                    d["sel"] = [int(v) for v in E.sel[:E.meta[1]]]
+                if localbest > gbest:
+                    gbest = localbest
+                    q.put(("best", name, E.points()))
+            if stall > 30000:
+                stall = 0
+                r = rng.random()
+                if r < 0.4:
+                    E.load(O, L, [])
+                else:
+                    keep = rng.sample(d["sel"], int(len(d["sel"])*rng.uniform(0.4, 0.75)))
+                    E.load(O, L, keep)
+                localbest = 0
+    mine = list(range(wid, len(VARIANTS), 2))
+    if wid == 1:
+        mine.append(0)
+    start = time.time()
+    for i in mine:
+        session(i, 70/len(mine))
+        q.put(("log", f"w{wid} screen {VARIANTS[i][0]}: {info[i]['best']}"))
+    top = sorted(mine, key=lambda i: (-info[i]["best"], rng.random()))[:4]
+    for i in top:
+        session(i, 18)
+        q.put(("log", f"w{wid} stage2 {VARIANTS[i][0]}: {info[i]['best']}"))
+    while time.time() < deadline-1:
+        rank = sorted(info, key=lambda i: (-info[i]["best"], rng.random()))
+        r = rng.random()
+        i = rank[0] if r < 0.45 else rank[1] if r < 0.7 else rank[2] if r < 0.85 else rng.choice(rank[:6])
+        session(i, 30)
+        q.put(("log", f"w{wid} {VARIANTS[i][0]}: {info[i]['best']} t={time.time()-start:.0f}"))
+    q.put(("done",))
+
+def valid(pts):
+    L = [(x,y,z,x*x+y*y+z*z) for x,y,z in pts]
+    if len(set(L)) != len(L):
+        return False
+    A = np.array(L, dtype=np.int64)
+    def det3(a,b,c):
+        return a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0])
+    for i,j,k,l in itertools.combinations(range(len(L)-1), 4):
+        o = L[i]
+        a, b, c = ([L[t][d]-o[d] for d in range(4)] for t in (j,k,l))
+        nv = [(-1)**d*det3(*[[v[e] for e in range(4) if e != d] for v in (a,b,c)]) for d in range(4)]
+        if np.any((A[l+1:] - A[i]) @ np.array(nv, dtype=np.int64) == 0):
+            return False
+    return True
+
+if __name__ == "__main__":
+    t0 = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    # compile once before forking
+    E = Engine()
+    O, L = orbits([C2], (11,11,11))
+    E.load(O, L, [])
+    E.go(5, 0, 0)
+    E.go(20, 1000, 0)
+    del E
+    print(f"compiled t={time.time()-t0:.0f}", flush=True)
+    ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context()
+    q = ctx.Queue()
+    deadline = t0+284
+    ps = [ctx.Process(target=worker, args=(w, seed, q, deadline), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 0
+    bestpts = []
+    bestname = ""
+    done = 0
+    while done < 2 and time.time() < t0+293:
+        try:
+            msg = q.get(timeout=1)
+        except Exception:
+            continue
+        if msg[0] == "done":
+            done += 1
+        elif msg[0] == "log":
+            print(msg[1], flush=True)
+        elif len(msg[2]) > best:
+            pts = msg[2]
+            if len(pts) < 31 or valid(pts):
+                best = len(pts)
+                bestpts = pts
+                bestname = msg[1]
+                with open("candidate.json", "w") as f:
+                    json.dump({"points": pts}, f)
+                print(f"new best {best} {msg[1]} t={time.time()-t0:.0f}", flush=True)
+            else:
+                print("INVALID", len(pts), msg[1], flush=True)
+    print("FINAL", best, bestname, "valid", valid(bestpts))
+    print(json.dumps(bestpts, separators=(",",":")))
+```
+
+===== USER 037e32188fc3
+Program 2 finished. Exit status: ok. Run time: 285.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+ (12, 12): 29
+w0 screen C2(9, 9): 27
+w0 screen inv(10, 11, 11): 29
+w1 screen C2(11, 11): 33
+w0 screen inv(10, 10, 10): 28
+w1 screen C2(10, 11): 31
+w1 screen C2(9, 11): 28
+w0 screen C2d(11, 11, 10): 30
+w1 screen inv(11, 11, 11): 30
+w0 screen S4(11, 11, 11): 32
+w1 screen inv(10, 10, 11): 29
+w0 screen S4(10, 10, 11): 27
+new best 34 C2d(11, 11, 11) t=62
+w1 screen C2d(11, 11, 11): 34
+w0 screen S4(11, 11, 12): 29
+w0 screen D2: 31
+w1 screen C2d(11, 11, 9): 30
+w1 screen S4(11, 11, 10): 28
+w1 screen S4(10, 10, 10): 27
+w1 screen 1: 31
+w0 stage2 S4(11, 11, 11): 33
+w1 stage2 C2d(11, 11, 11): 34
+w0 stage2 D2: 31
+w1 stage2 C2(11, 11): 33
+w0 stage2 inv(12, 12) if False else w0 stage2 C2d(11, 11, 10): 31
+w1 stage2 C2(10, 11): 31
+w0 stage2 1: 32
+w1 stage2 1: 32
+w0 S4(11, 11, 11): 33 t=174
+w1 C2(11, 11): 33 t=174
+w0 C2d(11, 11, 10): 31 t=204
+w1 C2(11, 11): 33 t=204
+w0 S4(11, 11, 11): 33 t=234
+w1 C2d(11, 11, 11): 34 t=234
+w0 S4(11, 11, 11): 33 t=264
+w1 C2d(11, 11, 11): 34 t=264
+w0 S4(11, 11, 11): 33 t=279
+w1 C2(11, 11): 33 t=279
+FINAL 34 C2d(11, 11, 11) valid True
+[[3,3,6],[4,10,2],[10,4,9],[0,7,5],[7,0,6],[6,4,11],[4,6,0],[5,2,11],[2,5,0],[0,10,11],[10,0,0],[2,2,9],[2,2,2],[10,11,9],[11,10,2],[9,9,3],[9,9,8],[1,9,6],[9,1,5],[9,11,1],[11,9,10],[0,1,4],[1,0,7],[0,3,10],[3,0,1],[3,10,8],[10,3,3],[6,7,11],[7,6,0],[11,11,7],[11,11,4],[0,8,1],[8,0,10],[1,1,9]]
+
+===== USER 61fd30a688ea
+Program 2 finished. Exit status: ok. Run time: 284.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled t=3
+new best 24 1 t=3
+new best 25 1 t=3
+new best 26 1 t=3
+new best 28 1 t=3
+new best 30 C2(11, 11) t=3
+new best 31 1 t=6
+w0 screen 1: 31
+w1 screen C2(11, 11): 30
+w0 screen C2(10, 10): 29
+w1 screen C2(10, 11): 30
+w0 screen C2(12, 12): 29
+w1 screen C2(9, 11): 30
+w0 screen C2(9, 9): 29
+w1 screen inv(11, 11, 11): 30
+w0 screen inv(10, 11, 11): 31
+w1 screen inv(10, 10, 11): 30
+w0 screen inv(10, 10, 10): 30
+w1 screen C2d(11, 11, 11): 30
+w0 screen C2d(11, 11, 10): 30
+w1 screen C2d(11, 11, 9): 29
+new best 32 S4(11, 11, 11) t=50
+w0 screen C2d(10, 10, 11): 30
+w1 screen S4(11, 11, 11): 32
+w0 screen S4(11, 11, 10): 28
+w1 screen S4(10, 10, 11): 26
+w0 screen S4(10, 10, 10): 25
+w1 screen S4(11, 11, 12): 32
+w0 screen D2: 28
+w1 screen 1: 32
+w0 stage2 1: 31
+w1 stage2 S4(11, 11, 11): 32
+w0 stage2 inv(10, 11, 11): 31
+w1 stage2 S4(11, 11, 12): 32
+w0 stage2 inv(10, 10, 10): 30
+w1 stage2 1: 32
+w0 stage2 C2d(11, 11, 10): 31
+w1 stage2 C2(9, 11): 30
+w0 C2d(11, 11, 10): 31 t=173
+w1 S4(11, 11, 11): 32 t=174
+w0 1: 32 t=203
+w1 S4(11, 11, 12): 32 t=204
+w0 C2d(11, 11, 10): 31 t=233
+w1 1: 32 t=234
+w0 inv(10, 11, 11): 31 t=263
+w1 S4(11, 11, 11): 32 t=264
+w0 C2d(11, 11, 10): 31 t=281
+w1 1: 32 t=281
+FINAL 32 S4(11, 11, 11) valid True
+[[0,8,4],[3,0,7],[8,11,7],[11,3,4],[11,1,1],[10,11,10],[1,0,10],[0,10,1],[3,4,4],[4,8,7],[7,3,7],[8,7,4],[11,4,9],[7,11,2],[4,0,2],[0,7,9],[3,6,8],[5,3,3],[6,8,3],[8,5,8],[11,9,11],[9,0,0],[2,11,0],[0,2,11],[1,3,0],[3,10,11],[8,1,11],[10,8,0],[1,4,3],[4,10,8],[7,1,8],[10,7,3]]
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 61fd30a688ea

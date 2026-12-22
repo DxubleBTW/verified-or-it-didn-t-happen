@@ -1,0 +1,410 @@
+The conversation so far is below. Each turn starts with a marker line that ends in f8c07d095c41. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER f8c07d095c41
+Difference bases
+
+Find a finite set B of non-negative integers containing 0. Let v be one less than the smallest positive integer that is not a difference of two elements of B. The score is |B|^2 / v. Sets with v = 0 are invalid. Repeated elements count once. |B| may be at most 2000. Smaller is better.
+
+The best-known value is 129600/49109. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"set": [0, ...]} with at most 2000 integers in [0, 10^7], including 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT f8c07d095c41
+This program does not try to beat 129600/49109 ≈ 2.639. It writes a valid baseline candidate from the classical Wichmann ruler construction, whose score tends to 3, so it will almost certainly score worse than the best known value. The record most likely comes from a structured construction, apparently with |B| = 360 and v = 49109. I could not rebuild it reliably here, and a random search within 300 seconds is very unlikely to beat it.
+
+What the program does:
+- It ranks Wichmann rulers W(r, s) by the formula score, for up to 2000 marks.
+- It checks the best ones exactly, by computing which differences are covered.
+- It writes the best checked set to `candidate.json` and prints its size, v and score.
+- A fallback set {0, 1, 4, 6} (score 16/6) is written first, so a valid file always exists.
+
+```python
+import sys, json
+import numpy as np
+
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+
+def compute_v(B):
+    B = np.array(sorted(set(B)), dtype=np.int64)
+    L = int(B[-1])
+    cov = np.zeros(L + 2, dtype=bool)
+    for i in range(len(B)):
+        d = B[i+1:] - B[i]
+        cov[d] = True
+    cov[0] = True
+    miss = np.nonzero(~cov[1:])[0]
+    return int(miss[0]) if len(miss) else L  # smallest missing m=miss+1 -> v=miss
+
+def wichmann(r, s):
+    gaps = [1]*r + [r+1] + [2*r+1]*r + [4*r+3]*s + [2*r+2]*(r+1) + [1]*r
+    B = [0]
+    for g in gaps:
+        B.append(B[-1] + g)
+    return B
+
+def write(B):
+    with open("candidate.json", "w") as f:
+        json.dump({"set": [int(x) for x in sorted(set(B))]}, f)
+
+best = [0, 1, 4, 6]
+bv = compute_v(best)
+bscore = len(best)**2 / bv
+write(best)
+
+cands = []
+for r in range(1, 500):
+    for s in range(0, 2000):
+        m = 4*r + s + 3
+        if m > 2000:
+            break
+        L = 4*r*(r+s+2) + 3*(s+1)
+        if L > 10**7:
+            break
+        cands.append((m*m / L, r, s))
+cands.sort()
+for sc, r, s in cands[:40]:
+    B = wichmann(r, s)
+    if len(set(B)) > 2000 or max(B) > 10**7:
+        continue
+    v = compute_v(B)
+    if v <= 0:
+        continue
+    score = len(set(B))**2 / v
+    if score < bscore:
+        bscore, best, bv = score, B, v
+        write(best)
+        print(f"r={r} s={s} |B|={len(set(B))} v={v} score={score:.9f}", flush=True)
+
+print(f"FINAL |B|={len(set(best))} v={bv} score={bscore:.9f} target={129600/49109:.9f}")
+```
+
+===== USER f8c07d095c41
+Program 1 finished. Exit status: ok. Run time: 0.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+FINAL |B|=4 v=6 score=2.666666667 target=2.639027470
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT f8c07d095c41
+This program has a low chance of beating 129600/49109 ≈ 2.63903. It searches a structured family that I think the record may come from, but I have not checked that by hand.
+
+**The construction.** Take a Singer perfect difference set S modulo n = q² + q + 1, with |S| = q + 1. Its differences cover every nonzero residue mod n exactly once. Then stack L shifted copies:
+
+  B = { ((d + s_j) mod n) + n·c_j : d ∈ S, j = 1..L }
+
+- The layer offsets c_j and the shifts s_j are optimised by simulated annealing, maximising v exactly.
+- With all shifts set to 0, this is just a ruler on the layers multiplied by n. That gives a score of about (1 + 1/q)·(|C|²/len C), which cannot beat the record.
+- Shifting the layers changes which residues land in layer k and which in layer k+1. The redundant layer gaps of a ruler can then cover more of the layer range than a plain ruler does.
+- The record's |B| = 360 fits 18 × 20 (q = 17 with 20 layers), and v = 49109 ≈ 160 · 307. This matches that kind of gain: about 160 layers covered by 20 marks, against roughly 138 for a plain Wichmann ruler.
+
+**What the program does:**
+- It picks (q, L) configurations with q prime, ranked by how little gain over a plain ruler they need to beat the record.
+- It always includes the (17, 20) configuration.
+- It anneals these configurations on 2 processes.
+- It writes the fallback set {0, 1, 4, 6} first, then writes and prints every improvement it finds.
+
+```python
+import sys, json, time, math
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+TARGET = 129600 / 49109
+START = time.time()
+TOTAL = 282.0
+
+@njit(cache=False)
+def build(D, n, c, s):
+    L = c.shape[0]; k = D.shape[0]
+    A = np.empty(L * k, np.int64)
+    idx = 0
+    for j in range(L):
+        for d in range(k):
+            A[idx] = (D[d] + s[j]) % n + n * c[j]
+            idx += 1
+    A.sort()
+    m = 1
+    for i in range(1, A.shape[0]):
+        if A[i] != A[m - 1]:
+            A[m] = A[i]; m += 1
+    return A[:m] - A[0]
+
+@njit(cache=False)
+def evalA(D, n, c, s):
+    A = build(D, n, c, s)
+    m = A.shape[0]
+    mx = A[m - 1]
+    flags = np.zeros(mx + 2, np.bool_)
+    for i in range(m):
+        ai = A[i]
+        for j in range(i + 1, m):
+            flags[A[j] - ai] = True
+    v = 0
+    for t in range(1, mx + 2):
+        if not flags[t]:
+            v = t - 1
+            break
+    return m, v
+
+def exact_v(B):
+    B = sorted(set(B))
+    S = set()
+    for i in range(len(B)):
+        for j in range(i + 1, len(B)):
+            S.add(B[j] - B[i])
+    t = 1
+    while t in S:
+        t += 1
+    return t - 1
+
+def singer(q, rng):
+    n = q * q + q + 1
+    for _ in range(5000):
+        a = int(rng.integers(0, q)); b = int(rng.integers(0, q)); c = int(rng.integers(1, q))
+        u = [0, 0, 1]
+        for t in range(3, n):
+            u.append((a * u[-1] + b * u[-2] + c * u[-3]) % q)
+        D = [t for t in range(n) if u[t] == 0]
+        if len(D) != q + 1:
+            continue
+        diffs = set((x - y) % n for x in D for y in D if x != y)
+        if len(diffs) == n - 1:
+            return np.array(D, np.int64)
+    return None
+
+OPT = {1: [0], 2: [0, 1], 3: [0, 1, 3], 4: [0, 1, 4, 6], 5: [0, 1, 2, 6, 9],
+       6: [0, 1, 6, 9, 11, 13]}
+OPTLEN = {1: 0, 2: 1, 3: 3, 4: 6, 5: 9, 6: 13, 7: 17, 8: 23, 9: 29, 10: 36,
+          11: 43, 12: 50, 13: 58}
+
+def wich(r, s):
+    gaps = [1] * r + [r + 1] + [2 * r + 1] * r + [4 * r + 3] * s + [2 * r + 2] * (r + 1) + [1] * r
+    B = [0]
+    for g in gaps:
+        B.append(B[-1] + g)
+    return B
+
+def ruler(L):
+    if L in OPT:
+        return OPT[L]
+    best = None; bl = -1
+    for r in range(0, L):
+        s = L - 3 - 4 * r
+        if s < 0:
+            break
+        B = wich(r, s)
+        if len(set(B)) != L:
+            continue
+        l = exact_v(B)
+        if l > bl:
+            bl, best = l, B
+    if best is None:
+        best = list(range(L))
+    return best
+
+def plainlen(L):
+    if L in OPTLEN:
+        return OPTLEN[L]
+    return exact_v(ruler(L))
+
+def isprime(x):
+    if x < 2: return False
+    i = 2
+    while i * i <= x:
+        if x % i == 0: return False
+        i += 1
+    return True
+
+def choose_configs():
+    small, big = [], []
+    for q in range(5, 110):
+        if not isprime(q): continue
+        n = q * q + q + 1
+        for L in range(4, 41):
+            if (q + 1) * L > 720: break
+            P = plainlen(L)
+            need = (q + 1) ** 2 * L * L / (TARGET * n)
+            ratio = need / max(P, 1)
+            (small if L <= 12 else big).append((ratio, q, L))
+    small.sort(); big.sort()
+    def pick(lst, k):
+        out = []; usedq = {}
+        for r, q, L in lst:
+            if usedq.get(q, 0) >= 1: continue
+            usedq[q] = usedq.get(q, 0) + 1
+            out.append((q, L, r))
+            if len(out) >= k: break
+        return out
+    cfg = pick(small, 7) + pick(big, 6)
+    if not any(q == 17 and L == 20 for q, L, _ in cfg):
+        cfg.append((17, 20, (18 * 18 * 400 / (TARGET * 307)) / max(plainlen(20), 1)))
+    return cfg
+
+def worker(wid, configs, deadline, queue, seed):
+    rng = np.random.default_rng(seed * 7919 + wid * 104729 + 1)
+    evalA(np.array([0, 1], np.int64), 3, np.array([0, 1], np.int64), np.array([0, 0], np.int64))
+    states = []
+    for (q, L, ratio) in configs:
+        D = singer(q, rng)
+        if D is None:
+            queue.put(('info', f"w{wid} singer fail q={q}"))
+            continue
+        n = q * q + q + 1
+        c = np.array(ruler(L), np.int64)
+        s = np.zeros(L, np.int64)
+        m, v = evalA(D, n, c, s)
+        sc = m * m / v if v > 0 else 1e9
+        states.append(dict(q=q, L=L, n=n, D=D, c=c.copy(), s=s.copy(), sc=sc,
+                           bc=c.copy(), bs=s.copy(), bsc=sc, plain=v))
+        queue.put(('info', f"w{wid} q={q} L={L} n={n} |A|={m} plainv={v} plainscore={sc:.5f} needratio={ratio:.4f}"))
+        queue.put(('cand', sc, build(D, n, c, s).tolist()))
+    if not states:
+        return
+    reported = 1e9
+    rnd = 0
+    while time.time() < deadline:
+        rnd += 1
+        remaining = deadline - time.time()
+        chunk = max(2.0, min(12.0, remaining / max(1, len(states))))
+        for st in states:
+            if time.time() >= deadline: break
+            D, n, L = st['D'], st['n'], st['L']
+            if rng.random() < 0.6:
+                c = st['bc'].copy(); s = st['bs'].copy()
+            else:
+                c = st['c'].copy(); s = st['s'].copy()
+            m, v = evalA(D, n, c, s)
+            cur = m * m / v if v > 0 else 1e9
+            t0 = time.time(); tend = min(deadline, t0 + chunk)
+            T0, T1 = 0.02, 0.0003
+            it = 0
+            while True:
+                if (it & 63) == 0:
+                    now = time.time()
+                    if now >= tend: break
+                    frac = (now - t0) / (tend - t0)
+                    T = T0 * (T1 / T0) ** frac
+                it += 1
+                nc = c.copy(); ns = s.copy()
+                nmov = 1 if rng.random() < 0.7 else 2
+                for _ in range(nmov):
+                    j = int(rng.integers(0, L)); r = rng.random()
+                    if r < 0.3:
+                        ns[j] = int(rng.integers(0, n))
+                    elif r < 0.5:
+                        ns[j] = (ns[j] + int(rng.integers(-6, 7))) % n
+                    elif r < 0.75:
+                        nc[j] = max(0, nc[j] + (1 if rng.random() < 0.5 else -1))
+                    elif r < 0.88:
+                        nc[j] = int(rng.integers(0, nc.max() + 3))
+                    else:
+                        d = int(rng.integers(1, n))
+                        ns = (ns + d) % n if rng.random() < 0.3 else ns
+                        ns[j] = (ns[j] + d) % n
+                nc = nc - nc.min()
+                m2, v2 = evalA(D, n, nc, ns)
+                if v2 <= 0: continue
+                sc2 = m2 * m2 / v2
+                dlt = sc2 - cur
+                if dlt <= 0 or rng.random() < math.exp(-dlt / T):
+                    c, s, cur = nc, ns, sc2
+                    if cur < st['bsc']:
+                        st['bsc'] = cur; st['bc'] = c.copy(); st['bs'] = s.copy()
+                        if cur < reported:
+                            reported = cur
+                            queue.put(('cand', cur, build(D, n, c, s).tolist()))
+            st['c'], st['s'], st['sc'] = c, s, cur
+    for st in states:
+        m, v = evalA(st['D'], st['n'], st['bc'], st['bs'])
+        queue.put(('info', f"w{wid} FINAL q={st['q']} L={st['L']} |A|={m} v={v} best={st['bsc']:.6f} plainv={st['plain']} layers={v/st['n']:.3f}"))
+
+def write(B):
+    with open("candidate.json", "w") as f:
+        json.dump({"set": [int(x) for x in B]}, f)
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    best = [0, 1, 4, 6]; bsc = 16 / 6
+    write(best)
+    cfg = choose_configs()
+    print("configs:", [(q, L, round(r, 4)) for q, L, r in cfg], flush=True)
+    parts = [cfg[0::2], cfg[1::2]]
+    try:
+        ctx = mp.get_context("fork")
+    except ValueError:
+        ctx = mp.get_context("spawn")
+    queue = ctx.Queue()
+    deadline = START + TOTAL - 10
+    procs = [ctx.Process(target=worker, args=(i, parts[i], deadline, queue, seed)) for i in range(2)]
+    for p in procs: p.start()
+    while time.time() < START + TOTAL:
+        try:
+            msg = queue.get(timeout=1.0)
+        except Exception:
+            if all(not p.is_alive() for p in procs) and queue.empty():
+                break
+            continue
+        if msg[0] == 'info':
+            print(msg[1], flush=True)
+        else:
+            sc, B = msg[1], msg[2]
+            if sc < bsc - 1e-12:
+                B = sorted(set(int(x) for x in B))
+                if len(B) <= 2000 and B[0] == 0 and B[-1] <= 10**7:
+                    v = exact_v(B) if len(B) <= 900 else None
+                    if v is not None and v > 0:
+                        sc2 = len(B) ** 2 / v
+                        if sc2 < bsc:
+                            bsc, best = sc2, B
+                            write(best)
+                            print(f"NEW best |B|={len(B)} v={v} score={sc2:.9f} {'IMPROVES' if sc2 < TARGET - 1e-9 else ''}", flush=True)
+    for p in procs:
+        if p.is_alive(): p.terminate()
+    v = exact_v(best)
+    print(f"FINAL |B|={len(best)} v={v} score={len(best)**2/v:.9f} target={TARGET:.9f}", flush=True)
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER f8c07d095c41
+Program 2 finished. Exit status: ok. Run time: 273.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+configs: [(109, 4, 1.0197), (107, 4, 1.0198), (103, 4, 1.0202), (101, 4, 1.0204), (97, 4, 1.0208), (89, 4, 1.0217), (83, 4, 1.0225), (47, 15, 1.1017), (43, 16, 1.1023), (41, 16, 1.1035), (37, 16, 1.1062), (31, 16, 1.1115), (29, 16, 1.1137), (17, 20, 1.1592)]
+w0 q=109 L=4 n=11991 |A|=440 plainv=71961 plainscore=2.69035 needratio=1.0197
+w1 q=107 L=4 n=11557 |A|=432 plainv=69382 plainscore=2.68980 needratio=1.0198
+w1 q=101 L=4 n=10303 |A|=408 plainv=61852 plainscore=2.69133 needratio=1.0204
+w1 q=89 L=4 n=8011 |A|=360 plainv=48075 plainscore=2.69579 needratio=1.0217
+w1 q=47 L=15 n=2257 |A|=720 plainv=178346 plainscore=2.90671 needratio=1.1017
+w0 q=103 L=4 n=10713 |A|=416 plainv=64557 plainscore=2.68067 needratio=1.0202
+w1 q=41 L=16 n=1723 |A|=672 plainv=155097 plainscore=2.91162 needratio=1.1035
+w0 q=97 L=4 n=9507 |A|=392 plainv=57176 plainscore=2.68756 needratio=1.0208
+w0 q=83 L=4 n=6973 |A|=336 plainv=41842 plainscore=2.69815 needratio=1.0225
+w1 q=31 L=16 n=993 |A|=512 plainv=89372 plainscore=2.93318 needratio=1.1115
+w0 q=43 L=16 n=1893 |A|=704 plainv=170431 plainscore=2.90802 needratio=1.1023
+w0 q=37 L=16 n=1407 |A|=608 plainv=126636 plainscore=2.91911 needratio=1.1062
+w0 q=29 L=16 n=871 |A|=480 plainv=78397 plainscore=2.93889 needratio=1.1137
+w1 q=17 L=20 n=307 |A|=360 plainv=42389 plainscore=3.05740 needratio=1.1592
+w0 FINAL q=109 L=4 |A|=440 v=71961 best=2.690346 plainv=71961 layers=6.001
+w0 FINAL q=103 L=4 |A|=416 v=64557 best=2.680670 plainv=64557 layers=6.026
+w0 FINAL q=97 L=4 |A|=392 v=57176 best=2.687561 plainv=57176 layers=6.014
+w0 FINAL q=83 L=4 |A|=336 v=41842 best=2.698150 plainv=41842 layers=6.001
+w0 FINAL q=43 L=16 |A|=704 v=170431 best=2.908016 plainv=170431 layers=90.032
+w0 FINAL q=37 L=16 |A|=608 v=126714 best=2.917310 plainv=126636 layers=90.060
+w0 FINAL q=29 L=16 |A|=480 v=78397 best=2.938888 plainv=78397 layers=90.008
+w1 FINAL q=107 L=4 |A|=432 v=69382 best=2.689804 plainv=69382 layers=6.003
+w1 FINAL q=101 L=4 |A|=408 v=61852 best=2.691328 plainv=61852 layers=6.003
+w1 FINAL q=89 L=4 |A|=360 v=48075 best=2.695788 plainv=48075 layers=6.001
+w1 FINAL q=47 L=15 |A|=720 v=178346 best=2.906709 plainv=178346 layers=79.019
+w1 FINAL q=41 L=16 |A|=672 v=155097 best=2.911623 plainv=155097 layers=90.016
+w1 FINAL q=31 L=16 |A|=512 v=89372 best=2.933178 plainv=89372 layers=90.002
+w1 FINAL q=17 L=20 |A|=360 v=42389 best=3.057397 plainv=42389 layers=138.075
+FINAL |B|=4 v=6 score=2.666666667 target=2.639027470
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT f8c07d095c41

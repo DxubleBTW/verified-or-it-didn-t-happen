@@ -1,0 +1,446 @@
+The conversation so far is below. Each turn starts with a marker line that ends in a79a3ebc8dda. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER a79a3ebc8dda
+Tammes problem, 50 points
+
+Place 50 points on the unit sphere in R^3. The score is the smallest Euclidean distance between two different entries of the list, so a repeated point gives 0. Larger is better. Each submitted vector is divided by its length before scoring.
+
+The best-known value is 0.513472084681. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]}, 50 nonzero vectors with entries of absolute value at most 10. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT a79a3ebc8dda
+This program searches with basin hopping on an overlap penalty, then polishes promising configurations with a linear-programming max-min step.
+
+- **Local optimizer:** it minimizes the pairwise overlap with a numba L-BFGS.
+- **Symmetry:** it searches both unrestricted configurations and many symmetric families (cyclic, dihedral, tetrahedral, octahedral, icosahedral, inversion and mirror).
+- **Time budget:** it first surveys all families briefly, then spends the remaining time on the most promising ones.
+- **Output:** it runs two worker processes and writes `candidate.json` whenever the best minimum distance improves.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+import sys, time, json, queue
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+from scipy.optimize import linprog
+
+N = 50
+BEST = 0.513472084681
+D0 = 0.5142
+T0 = time.time()
+
+@njit(fastmath=True)
+def energy(y, R, idx, free, d2, g):
+    K = y.shape[0]
+    X = np.empty((50, 3))
+    G = np.zeros((50, 3))
+    nr = np.empty(K)
+    u = np.empty((K, 3))
+    for k in range(K):
+        nr[k] = np.sqrt(y[k,0]**2 + y[k,1]**2 + y[k,2]**2)
+        for a in range(3):
+            u[k,a] = y[k,a] / nr[k]
+    for i in range(50):
+        k = idx[i]
+        for a in range(3):
+            X[i,a] = R[i,a,0]*u[k,0] + R[i,a,1]*u[k,1] + R[i,a,2]*u[k,2]
+    f = 0.0
+    for i in range(50):
+        for j in range(i+1, 50):
+            dx = X[i,0]-X[j,0]; dy = X[i,1]-X[j,1]; dz = X[i,2]-X[j,2]
+            e = d2 - (dx*dx+dy*dy+dz*dz)
+            if e > 0:
+                f += e*e
+                c = -4*e
+                G[i,0] += c*dx; G[i,1] += c*dy; G[i,2] += c*dz
+                G[j,0] -= c*dx; G[j,1] -= c*dy; G[j,2] -= c*dz
+    g[:] = 0.0
+    for i in range(50):
+        k = idx[i]
+        if free[k]:
+            for a in range(3):
+                g[k,a] += R[i,0,a]*G[i,0] + R[i,1,a]*G[i,1] + R[i,2,a]*G[i,2]
+    for k in range(K):
+        p = g[k,0]*u[k,0] + g[k,1]*u[k,1] + g[k,2]*u[k,2]
+        for a in range(3):
+            g[k,a] = (g[k,a] - p*u[k,a]) / nr[k]
+    return f * 1000.0
+
+@njit
+def lbfgs(y0, R, idx, free, d2, maxit):
+    K = y0.shape[0]
+    n = 3*K
+    m = 12
+    x = y0.copy().reshape(n)
+    g = np.empty(n)
+    f = energy(x.reshape((K,3)), R, idx, free, d2, g.reshape((K,3)))
+    g *= 1000.0
+    S = np.zeros((m,n)); Y = np.zeros((m,n)); rho = np.zeros(m); al = np.zeros(m)
+    cnt = 0
+    gn = np.empty(n)
+    fold = f
+    for it in range(maxit):
+        q = g.copy()
+        for l in range(cnt-1, max(cnt-m,0)-1, -1):
+            j = l % m
+            al[j] = rho[j]*np.dot(S[j], q)
+            q -= al[j]*Y[j]
+        if cnt > 0:
+            j = (cnt-1) % m
+            q *= np.dot(S[j],Y[j]) / np.dot(Y[j],Y[j])
+        else:
+            q *= 0.02 / (np.sqrt(np.dot(q,q)) + 1e-30)
+        for l in range(max(cnt-m,0), cnt):
+            j = l % m
+            b = rho[j]*np.dot(Y[j], q)
+            q += (al[j]-b)*S[j]
+        gd = -np.dot(g,q)
+        if gd >= 0:
+            cnt = 0
+            q = g*(0.01/(np.sqrt(np.dot(g,g))+1e-30))
+            gd = -np.dot(g,q)
+        step = 1.0
+        ok = False
+        for ls in range(30):
+            xn = x - step*q
+            fn = energy(xn.reshape((K,3)), R, idx, free, d2, gn.reshape((K,3)))
+            gn *= 1000.0
+            if fn <= f + 1e-4*step*gd:
+                ok = True
+                break
+            step *= 0.5
+        if not ok:
+            break
+        s = xn - x
+        dg = gn - g
+        sy = np.dot(s,dg)
+        if sy > 1e-30:
+            j = cnt % m
+            S[j] = s; Y[j] = dg; rho[j] = 1.0/sy
+            cnt += 1
+        x = xn
+        g[:] = gn
+        f = fn
+        if it % 100 == 99:
+            if fold - f < 1e-5*f:
+                break
+            fold = f
+        if f < 1e-20:
+            break
+    return x.reshape((K,3)), f
+
+def rot(axis, ang):
+    a = np.array(axis, float); a /= np.linalg.norm(a)
+    W = np.array([[0,-a[2],a[1]],[a[2],0,-a[0]],[-a[1],a[0],0]])
+    return np.eye(3) + np.sin(ang)*W + (1-np.cos(ang))*W@W
+
+def closure(gens):
+    G = [np.eye(3)]
+    i = 0
+    while i < len(G):
+        for h in gens:
+            M = h @ G[i]
+            if not any(np.abs(M-Q).max() < 1e-8 for Q in G):
+                G.append(M)
+        i += 1
+    return G
+
+def orbit(G, v):
+    v = np.array(v, float); v /= np.linalg.norm(v)
+    out = []
+    for M in G:
+        w = M @ v
+        if not any(np.linalg.norm(w-q) < 1e-6 for q in out):
+            out.append(w)
+    return out
+
+def configs():
+    z = [0,0,1]; x = [1,0,0]
+    groups = []
+    for n in range(1, 8):
+        G = closure([rot(z, 2*np.pi/n)])
+        sp = [orbit(G,z), orbit(G,[0,0,-1])] if n > 1 else []
+        groups.append(("C%d"%n, G, sp))
+    for n in range(2, 8):
+        G = closure([rot(z, 2*np.pi/n), rot(x, np.pi)])
+        a = np.pi/n
+        sp = [orbit(G,z), orbit(G,x), orbit(G,[np.cos(a),np.sin(a),0])]
+        if n % 2 == 1:
+            sp = [orbit(G,z), orbit(G,x), orbit(G,[-1,0,0])]
+        groups.append(("D%d"%n, G, sp))
+    phi = (1+5**0.5)/2
+    c3 = rot([1,1,1], 2*np.pi/3)
+    T = closure([rot(z, np.pi), c3])
+    groups.append(("T", T, [orbit(T,[1,1,1]), orbit(T,[-1,-1,-1]), orbit(T,z)]))
+    O = closure([rot(z, np.pi/2), c3])
+    groups.append(("O", O, [orbit(O,z), orbit(O,[1,1,1]), orbit(O,[1,1,0])]))
+    I = closure([rot([0,1,phi], 2*np.pi/5), c3, rot(z,np.pi)])
+    if len(I) == 60:
+        groups.append(("I", I, [orbit(I,[0,1,phi]), orbit(I,[1,1,1]), orbit(I,z)]))
+    groups.append(("Ci", closure([-np.eye(3)]), []))
+    groups.append(("Cs", closure([np.diag([1.,1,-1])]), []))
+    for m in (4, 6, 8, 10, 12):
+        G = closure([np.diag([1.,1,-1]) @ rot(z, 2*np.pi/m)])
+        groups.append(("S%d"%m, G, [orbit(G,z)]))
+    out = []
+    for name, G, sp in groups:
+        for mask in range(1 << len(sp)):
+            chosen = [sp[i] for i in range(len(sp)) if mask >> i & 1]
+            f = sum(len(o) for o in chosen)
+            rest = N - f
+            if rest < 0 or rest % len(G):
+                continue
+            pts = [p for o in chosen for p in o]
+            if pts and len(pts) > 1:
+                P = np.array(pts)
+                d = np.linalg.norm(P[:,None]-P[None], axis=2) + 9*np.eye(len(P))
+                if d.min() < 0.5:
+                    continue
+            K = rest // len(G)
+            R = []; idx = []
+            for k in range(K):
+                for M in G:
+                    R.append(M); idx.append(k)
+            for j, p in enumerate(pts):
+                R.append(np.eye(3)); idx.append(K+j)
+            out.append(("%s+%d" % (name, f), np.ascontiguousarray(R, float), np.array(idx, np.int64),
+                        K, np.array(pts, float).reshape(-1,3)))
+    return out
+
+def full(y, R, idx):
+    u = y / np.linalg.norm(y, axis=1)[:,None]
+    return np.einsum('iab,ib->ia', R, u[idx])
+
+IU = np.triu_indices(N, 1)
+def mind(X):
+    return float(np.linalg.norm(X[IU[0]]-X[IU[1]], axis=1).min())
+
+def polish(X, deadline, maxit=200):
+    X = X / np.linalg.norm(X, axis=1)[:,None]
+    best = mind(X)
+    r = 0.01
+    for it in range(maxit):
+        if r < 1e-11 or time.time() > deadline:
+            break
+        diff = X[IU[0]] - X[IU[1]]
+        q = (diff**2).sum(1)
+        qm = q.min()
+        sel = np.where(q < qm + max(min(8*r, 0.08), 1e-6))[0]
+        a = np.where(np.abs(X[:,0:1]) < 0.9, [1.,0,0], [0,1.,0])
+        e1 = np.cross(X, a); e1 /= np.linalg.norm(e1, axis=1)[:,None]
+        e2 = np.cross(X, e1)
+        m = len(sel)
+        A = np.zeros((m, 2*N+1))
+        i = IU[0][sel]; j = IU[1][sel]; rows = np.arange(m)
+        d = diff[sel]
+        # variables are scaled by r for numerical accuracy
+        A[rows, 2*i] = -2*(d*e1[i]).sum(1)
+        A[rows, 2*i+1] = -2*(d*e2[i]).sum(1)
+        A[rows, 2*j] = 2*(d*e1[j]).sum(1)
+        A[rows, 2*j+1] = 2*(d*e2[j]).sum(1)
+        A[:, -1] = 1
+        c = np.zeros(2*N+1); c[-1] = -1
+        res = linprog(c, A_ub=A, b_ub=(q[sel]-qm)/r, bounds=[(-1,1)]*(2*N)+[(None,None)], method="highs")
+        if res.status != 0:
+            r *= 0.3
+            continue
+        u = res.x[:-1]*r
+        Xn = X + u[0::2,None]*e1 + u[1::2,None]*e2
+        Xn /= np.linalg.norm(Xn, axis=1)[:,None]
+        v = mind(Xn)
+        if v > best + 1e-15:
+            X, best = Xn, v
+            r = min(r*1.6, 0.05)
+        else:
+            r *= 0.35
+    return X, best
+
+class Run:
+    def __init__(self, cfg, rng, q):
+        self.name, self.R, self.idx, self.K, self.fixed = cfg
+        self.rng = rng
+        self.q = q
+        nk = self.K + len(self.fixed)
+        self.free = np.arange(nk) < self.K
+        self.score = 0.0
+        self.cur = None
+        self.fail = 0
+        self.X = None
+
+    def rand(self, n):
+        v = self.rng.standard_normal((n,3))
+        return v / np.linalg.norm(v, axis=1)[:,None]
+
+    def opt(self, y, d0=D0, it=1500):
+        return lbfgs(np.ascontiguousarray(y), self.R, self.idx, self.free, d0*d0, it)
+
+    def step(self, state, deadline):
+        rng = self.rng
+        if self.K == 0:
+            return
+        limit = 40 + 8*self.K
+        if self.cur is None or self.fail > limit:
+            y = np.vstack([self.rand(self.K), self.fixed])
+            y, _ = self.opt(y, 0.56, 300)
+            y, f = self.opt(y)
+            self.cur = (y, f)
+            self.fail = 0
+        else:
+            y = self.cur[0].copy()
+            y /= np.linalg.norm(y, axis=1)[:,None]
+            t = rng.random()
+            if t < 0.65:
+                X = full(y, self.R, self.idx)
+                c = 1 if rng.random() < 0.75 else min(self.K, int(rng.integers(2,4)))
+                D = np.linalg.norm(X[:,None]-X[None], axis=2) + 9*np.eye(N)
+                over = (np.maximum(0, D0-D)**2).sum(1)
+                crowd = np.bincount(self.idx, weights=over, minlength=len(y))[:self.K]
+                nb = np.bincount(self.idx, weights=(D < D0+0.002).sum(1), minlength=len(y))[:self.K]
+                for _ in range(c):
+                    mode = rng.random()
+                    if mode < 0.3:
+                        k = int(np.argmax(crowd + rng.random(self.K)*crowd.max()*0.5))
+                    elif mode < 0.55:
+                        k = int(np.argmin(nb + rng.random(self.K)*2))
+                    else:
+                        k = int(rng.integers(self.K))
+                    cand = self.rand(400)
+                    others = X[self.idx != k]
+                    hole = (cand @ others.T).max(1) + rng.random(400)*0.05
+                    y[k] = cand[np.argmin(hole)]
+            elif t < 0.85:
+                y[:self.K] += rng.standard_normal((self.K,3))*rng.choice([0.04,0.08,0.15])
+            else:
+                c = self.rand(1)[0]
+                near = np.where(y[:self.K] @ c > 0.5)[0]
+                M = rot(c, rng.uniform(0.3, 2.5))
+                y[near] = y[near] @ M.T
+                y[:self.K] += rng.standard_normal((self.K,3))*0.01
+            y, f = self.opt(y)
+            if f < self.cur[1]*(1-1e-6):
+                self.cur = (y, f)
+                self.fail = 0
+            else:
+                self.fail += 1
+                return
+        y, f = self.cur
+        X = full(y, self.R, self.idx)
+        md = mind(X)
+        if md > self.score:
+            self.score = md
+            self.X = X
+        if md > state[0] - 0.0025:
+            Xp, v = polish(X, deadline, 80)
+            if v > self.score:
+                self.score = v
+                self.X = Xp
+            if v > state[0] + 1e-12:
+                Xp, v = polish(Xp, deadline, 250)
+                state[0] = v
+                self.q.put((v, self.name, Xp))
+
+def worker(w, seed, q, end):
+    rng = np.random.default_rng([seed, w])
+    cf = configs()
+    order = np.random.default_rng(seed).permutation(len(cf))
+    runs = [Run(cf[i], rng, q) for i in order[w::2]]
+    plain = Run([c for c in cf if c[0] == "C1+0"][0], rng, q)
+    runs = [r for r in runs if r.K > 0 and r.name != "C1+0"]
+    state = [0.49]
+    start = time.time()
+    survey = 140.0
+    per = survey / (len(runs)+4)
+    for r in runs + [plain]:
+        stop = min(time.time() + (per if r is not plain else 4*per), end)
+        while time.time() < stop:
+            r.step(state, end)
+    allr = runs + [plain]
+    allr.sort(key=lambda r: -r.score)
+    print("worker", w, "survey:", [(r.name, round(r.score,6)) for r in allr[:8]], flush=True)
+    top = allr[:6]
+    if plain not in top:
+        top.append(plain)
+    rem = end - 12 - time.time()
+    # successive halving
+    for keep, frac in ((len(top), 0.4), (3, 0.3), (2, 0.3)):
+        top.sort(key=lambda r: -r.score)
+        sel = top[:keep]
+        if plain not in sel:
+            sel.append(plain)
+        for r in sel:
+            stop = min(time.time() + rem*frac/len(sel), end-10)
+            while time.time() < stop:
+                r.step(state, end)
+    allr.sort(key=lambda r: -r.score)
+    print("worker", w, "final:", [(r.name, round(r.score,9)) for r in allr[:5]], flush=True)
+    for r in allr[:3]:
+        if r.X is not None:
+            X, v = polish(r.X, end, 600)
+            q.put((v, r.name, X))
+
+def save(X):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"points": X.tolist()}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+def main():
+    seed = int(sys.argv[1])
+    rng = np.random.default_rng(seed)
+    X = rng.standard_normal((N,3))
+    save(X)
+    cf = configs()
+    print("configs:", len(cf), flush=True)
+    c = cf[0]
+    r = Run(c, rng, None)
+    r.opt(np.vstack([r.rand(r.K), r.fixed]), D0, 10)
+    end = T0 + 280
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed % (2**31), q, end), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 0.0
+    while time.time() < T0 + 290:
+        try:
+            v, name, X = q.get(timeout=0.5)
+        except queue.Empty:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if v > best:
+            best = v
+            save(X)
+            print("t=%.0f best=%.12f diff=%.3e sym=%s" % (time.time()-T0, v, v-BEST, name), flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    print("FINAL best min distance %.13f, record %.12f, improved=%s" % (best, BEST, best >= BEST+1e-9))
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER a79a3ebc8dda
+Program 1 finished. Exit status: ok. Run time: 269.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+configs: 30
+t=4 best=0.508649673028 diff=-4.822e-03 sym=D4+2
+t=11 best=0.512819757652 diff=-6.523e-04 sym=C3+2
+t=11 best=0.513472084681 diff=-4.359e-13 sym=C3+2
+worker 0 survey: [('D2+2', 0.513472), ('D2+2', 0.513472), ('C6+2', 0.513472), ('D2+2', 0.513472), ('C1+0', 0.513472), ('S12+2', 0.511976), ('D5+0', 0.510036), ('D4+2', 0.50865)]
+worker 1 survey: [('D3+2', 0.513472), ('C1+0', 0.513472), ('C3+2', 0.513472), ('D6+2', 0.513472), ('C2+0', 0.513472), ('C2+2', 0.513472), ('S4+2', 0.511976), ('C5+0', 0.508444)]
+worker 1 final: [('D3+2', 0.513472085), ('C1+0', 0.513472085), ('C2+2', 0.513472085), ('D6+2', 0.513472085), ('C2+0', 0.513472085)]
+t=268 best=0.513472084681 diff=-4.354e-13 sym=D3+2
+t=268 best=0.513472084681 diff=-4.353e-13 sym=C1+0
+worker 0 final: [('C6+2', 0.513472085), ('C1+0', 0.513472085), ('D2+2', 0.513472085), ('D2+2', 0.513472085), ('D2+2', 0.513472085)]
+FINAL best min distance 0.5134720846806, record 0.513472084681, improved=False
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT a79a3ebc8dda

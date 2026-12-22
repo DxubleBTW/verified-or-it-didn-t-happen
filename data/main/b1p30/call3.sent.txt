@@ -1,0 +1,716 @@
+The conversation so far is below. Each turn starts with a marker line that ends in ec2b31da8c18. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER ec2b31da8c18
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT ec2b31da8c18
+The natural benchmark here is 5/9, from Turán's construction. Beating it would disprove Turán's tetrahedron conjecture, so this search will most likely find nothing better.
+
+The program works as follows:
+
+1. **Starting point:** it writes Turán's construction to `candidate.json` immediately.
+2. **Pattern search:** for fixed weights, simulated annealing (in numba) looks for a high-value tetrahedron-free pattern set. It adds one pattern and evicts the cheapest conflicting ones.
+3. **Weight optimisation:** for fixed patterns, it uses Baum–Eagon multiplicative updates, which never decrease the score.
+4. **Basin hopping:** it replaces light vertices with clones of other vertices (cloning keeps the set tetrahedron-free), perturbs the weights, and repeats. It also does fresh random restarts for various n, on 2 processes.
+5. **Verification:** any candidate that appears to beat 5/9 is checked exactly with rational arithmetic before it replaces the saved file.
+
+```python
+import sys, json, time, itertools, os
+import numpy as np
+from fractions import Fraction
+from multiprocessing import Process, Queue
+from numba import njit
+
+BASE = 5/9
+
+def build(n):
+    pats = [c for c in itertools.combinations_with_replacement(range(n), 3) if not (c[0] == c[2])]
+    idx = {p: i for i, p in enumerate(pats)}
+    cons = []
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        subs = set(q[:k] + q[k+1:] for k in range(4))
+        if all(s in idx for s in subs):
+            cons.append([idx[s] for s in subs])
+    C = np.full((len(cons), 4), -1, np.int64)
+    S = np.zeros(len(cons), np.int64)
+    inc = [[] for _ in pats]
+    for c, l in enumerate(cons):
+        C[c, :len(l)] = l
+        S[c] = len(l)
+        for p in l:
+            inc[p].append(c)
+    D = max(len(l) for l in inc)
+    I = np.full((len(pats), D), -1, np.int64)
+    for p, l in enumerate(inc):
+        I[p, :len(l)] = l
+    P = np.array(pats, np.int64)
+    mult = np.array([6.0 if len(set(p)) == 3 else 3.0 for p in pats])
+    return P, mult, C, S, I
+
+@njit(cache=False)
+def anneal(H, val, C, S, I, iters, T0, T1, seed):
+    np.random.seed(seed)
+    m = H.shape[0]
+    cnt = np.zeros(C.shape[0], np.int64)
+    cur = 0.0
+    for p in range(m):
+        if H[p]:
+            cur += val[p]
+            for c in I[p]:
+                if c < 0: break
+                cnt[c] += 1
+    best = cur
+    bH = H.copy()
+    rem = np.zeros(I.shape[1]+1, np.int64)
+    T = T0
+    fac = (T1/T0) ** (1.0/max(iters, 1))
+    for it in range(iters):
+        T *= fac
+        p = np.random.randint(m)
+        if H[p]:
+            continue
+        nr = 0
+        delta = val[p]
+        H[p] = True
+        for c in I[p]:
+            if c < 0: break
+            cnt[c] += 1
+        for c in I[p]:
+            if c < 0: break
+            if cnt[c] == S[c]:
+                bq = -1
+                bv = 1e18
+                for k in range(S[c]):
+                    q = C[c, k]
+                    if q != p:
+                        v = val[q] * (0.5 + np.random.random())
+                        if v < bv:
+                            bv = v
+                            bq = q
+                H[bq] = False
+                rem[nr] = bq
+                nr += 1
+                delta -= val[bq]
+                for d in I[bq]:
+                    if d < 0: break
+                    cnt[d] -= 1
+        if delta >= 0 or np.random.random() < np.exp(delta/T):
+            cur += delta
+            if cur > best + 1e-13:
+                best = cur
+                bH[:] = H[:]
+        else:
+            H[p] = False
+            for c in I[p]:
+                if c < 0: break
+                cnt[c] -= 1
+            for k in range(nr):
+                q = rem[k]
+                H[q] = True
+                for d in I[q]:
+                    if d < 0: break
+                    cnt[d] += 1
+    # greedy completion of the best set
+    cnt[:] = 0
+    for p in range(m):
+        if bH[p]:
+            for c in I[p]:
+                if c < 0: break
+                cnt[c] += 1
+    for p in np.random.permutation(m):
+        if not bH[p]:
+            ok = True
+            for c in I[p]:
+                if c < 0: break
+                if cnt[c] == S[c]-1:
+                    ok = False
+                    break
+            if ok:
+                bH[p] = True
+                for c in I[p]:
+                    if c < 0: break
+                    cnt[c] += 1
+    H[:] = bH[:]
+
+@njit(cache=False)
+def optw(w, P, coef, iters):
+    n = w.shape[0]
+    last = 0.0
+    for it in range(iters):
+        g = np.zeros(n)
+        f = 0.0
+        for k in range(P.shape[0]):
+            a = P[k, 0]; b = P[k, 1]; c = P[k, 2]
+            x = coef[k]
+            f += x*w[a]*w[b]*w[c]
+            g[a] += x*w[b]*w[c]
+            g[b] += x*w[a]*w[c]
+            g[c] += x*w[a]*w[b]
+        if f <= 0: return 0.0
+        s = 0.0
+        for i in range(n):
+            w[i] *= g[i]/(3*f)
+            s += w[i]
+        for i in range(n):
+            w[i] /= s
+        if it > 30 and f - last < 1e-13:
+            return f
+        last = f
+    return last
+
+def exact(w, pats):
+    fw = [Fraction(repr(float(x))) for x in w]
+    s = sum(fw)
+    H = set(pats)
+    n = len(w)
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        if all(q[:k] + q[k+1:] in H for k in range(4)):
+            return None
+    tot = Fraction(0)
+    for p in H:
+        tot += (6 if len(set(p)) == 3 else 3) * fw[p[0]] * fw[p[1]] * fw[p[2]]
+    return tot / s**3
+
+def save(w, pats):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"weights": [float(x) for x in w], "patterns": [list(p) for p in pats]}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+def clone(H, P, idx, i, j):
+    old = [tuple(P[k]) for k in np.nonzero(H)[0]]
+    new = set(p for p in old if j not in p)
+    for p in list(new):
+        if i in p:
+            opts = [(i, j) if v == i else (v,) for v in p]
+            for q in itertools.product(*opts):
+                new.add(tuple(sorted(int(v) for v in q)))
+    H[:] = False
+    for p in new:
+        H[idx[tuple(int(v) for v in p)]] = True
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    cache = {}
+    sizes = [6, 7, 9, 10, 12, 15] if wid == 0 else [8, 11, 13, 18, 22, 14]
+    best = 0.0
+    hist = {}
+    r = 0
+    while time.time() < deadline:
+        n = sizes[r % len(sizes)] if r < len(sizes) else int(rng.integers(5, 23))
+        r += 1
+        if n not in cache:
+            P, mult, C, S, I = build(n)
+            cache[n] = (P, mult, C, S, I, {tuple(int(v) for v in p): k for k, p in enumerate(P)})
+        P, mult, C, S, I, idx = cache[n]
+        w = rng.dirichlet(np.ones(n)*rng.choice([2.0, 5.0, 20.0]))
+        H = np.zeros(len(P), np.bool_)
+        cur = 0.0; cH = H.copy(); cw = w.copy()
+        stall = 0
+        first = True
+        while stall < 60 and time.time() < deadline:
+            if not first:
+                H = cH.copy(); w = cw.copy()
+                t = rng.integers(3)
+                if t < 2:
+                    for _ in range(int(rng.integers(1, 3))):
+                        pr = 1/(w+0.01); pr /= pr.sum()
+                        j = int(rng.choice(n, p=pr))
+                        pi = w.copy(); pi[j] = 0; pi /= pi.sum()
+                        i = int(rng.choice(n, p=pi))
+                        clone(H, P, idx, i, j)
+                        tot = w[i] + w[j]
+                        a = rng.uniform(0.3, 0.7)
+                        w[i] = tot*a; w[j] = tot*(1-a)
+                w = w*np.exp(rng.normal(0, 0.2 if t < 2 else 0.5, n))
+                w /= w.sum()
+            for inner in range(4):
+                val = mult * w[P[:, 0]] * w[P[:, 1]] * w[P[:, 2]]
+                scale = 1.0/len(P)
+                hot = scale*(1.0 if first and inner == 0 else 0.25)
+                anneal(H, val, C, S, I, len(P)*(150 if first else 30), hot, scale*0.01, int(rng.integers(1 << 30)))
+                sel = np.nonzero(H)[0]
+                w = 0.98*w + 0.02/n
+                f = optw(w, P[sel], mult[sel], 600)
+                if f > cur + 1e-11:
+                    cur = f; cH = H.copy(); cw = w.copy(); stall = -1
+                elif f > cur - 1e-9 and rng.random() < 0.3:
+                    cH = H.copy(); cw = w.copy()
+            stall += 1
+            first = False
+            if cur > best + 1e-11:
+                best = cur
+                sel = np.nonzero(cH)[0]
+                q.put((cur, n, cw.copy(), [tuple(int(v) for v in P[k]) for k in sel]))
+        key = round(cur, 6)
+        hist[key] = hist.get(key, 0) + 1
+        print(f"worker {wid} restart {r} n={n} value={cur:.11f} support={(cw>1e-6).sum()}", flush=True)
+    print("worker", wid, "top values", sorted(hist.items(), reverse=True)[:6], flush=True)
+
+if __name__ == "__main__":
+    start = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    turan = [(0,1,2), (0,0,1), (1,1,2), (0,2,2)]
+    save([1, 1, 1], turan)
+    bestex = exact([1, 1, 1], turan)
+    bestf = float(bestex)
+    print("baseline", bestex, flush=True)
+    q = Queue()
+    ps = [Process(target=worker, args=(i, seed, q, start+265)) for i in range(2)]
+    for p in ps: p.start()
+    topf = 0
+    while time.time() < start+285:
+        try:
+            f, n, w, pats = q.get(timeout=1)
+        except Exception:
+            if not any(p.is_alive() for p in ps): break
+            continue
+        topf = max(topf, f)
+        if f > BASE + 1e-9 and f > bestf:
+            w = np.where(w < 1e-12, 0.0, w)
+            ex = exact(w, pats)
+            if ex is not None and float(ex) > bestf:
+                bestf = float(ex); save(w, pats)
+                print("IMPROVEMENT", n, float(ex), w.tolist(), pats, flush=True)
+    for p in ps:
+        if p.is_alive(): p.terminate()
+    print(f"best search value {topf:.12f}; saved value {bestf:.12f}; minus 5/9 = {bestf-BASE:.3e}")
+```
+
+===== USER ec2b31da8c18
+Program 1 finished. Exit status: ok. Run time: 265.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+5 value=0.55555555555 support=13
+worker 1 restart 227 n=6 value=0.55555555556 support=6
+worker 1 restart 228 n=5 value=0.55555555556 support=5
+worker 1 restart 229 n=5 value=0.55555555556 support=5
+worker 0 restart 211 n=17 value=0.55555555556 support=17
+worker 0 restart 212 n=10 value=0.55555555556 support=10
+worker 1 restart 230 n=14 value=0.55555555556 support=14
+worker 0 restart 213 n=16 value=0.55555555555 support=16
+worker 1 restart 231 n=20 value=0.55555555555 support=20
+worker 0 restart 214 n=17 value=0.55555555556 support=17
+worker 1 restart 232 n=13 value=0.55555555555 support=11
+worker 1 restart 233 n=10 value=0.55555555555 support=10
+worker 0 restart 215 n=13 value=0.55555555555 support=13
+worker 0 restart 216 n=9 value=0.55555555555 support=9
+worker 1 restart 234 n=10 value=0.55555555555 support=10
+worker 0 restart 217 n=14 value=0.55555555555 support=14
+worker 0 restart 218 n=7 value=0.55555555555 support=7
+worker 0 restart 219 n=11 value=0.55555555555 support=11
+worker 0 restart 220 n=12 value=0.55555555555 support=10
+worker 0 restart 221 n=5 value=0.55555555556 support=5
+worker 1 restart 235 n=19 value=0.55555555555 support=19
+worker 1 restart 236 n=10 value=0.55555555555 support=9
+worker 0 restart 222 n=19 value=0.55555555555 support=19
+worker 1 restart 237 n=14 value=0.55555555555 support=14
+worker 1 restart 238 n=5 value=0.55555555556 support=5
+worker 1 restart 239 n=15 value=0.55555555555 support=13
+worker 1 restart 240 n=20 value=0.55555555555 support=17
+worker 1 restart 241 n=11 value=0.55555555556 support=11
+worker 1 restart 242 n=6 value=0.55555555555 support=6
+worker 1 restart 243 n=5 value=0.55555555556 support=5
+worker 1 restart 244 n=5 value=0.55555555556 support=5
+worker 1 restart 245 n=11 value=0.55555555555 support=11
+worker 0 restart 223 n=21 value=0.55555555555 support=21
+worker 0 restart 224 n=17 value=0.55555555555 support=17
+worker 0 restart 225 n=12 value=0.55555555555 support=12
+worker 0 restart 226 n=6 value=0.55555555556 support=6
+worker 1 restart 246 n=21 value=0.55555555555 support=20
+worker 0 restart 227 n=12 value=0.55555555556 support=12
+worker 1 restart 247 n=10 value=0.55555555555 support=10
+worker 1 restart 248 n=16 value=0.55555555555 support=16
+worker 0 restart 228 n=19 value=0.55555555556 support=19
+worker 0 restart 229 n=13 value=0.55555555555 support=13
+worker 1 restart 249 n=20 value=0.55555555555 support=20
+worker 1 restart 250 n=13 value=0.55555555555 support=13
+worker 0 restart 230 n=18 value=0.55555555555 support=18
+worker 0 restart 231 n=17 value=0.55555555555 support=17
+worker 1 restart 251 n=22 value=0.55555555555 support=22
+worker 0 restart 232 n=19 value=0.55555555555 support=19
+worker 1 restart 252 n=21 value=0.55555555555 support=21
+worker 1 restart 253 n=13 value=0.55555555555 support=13
+worker 0 restart 233 n=20 value=0.55555555555 support=18
+worker 0 restart 234 n=14 value=0.55555555555 support=14
+worker 1 restart 254 n=18 value=0.55555555555 support=18
+worker 1 restart 255 n=12 value=0.55555555556 support=12
+worker 1 restart 256 n=15 value=0.55555555555 support=15
+worker 1 restart 257 n=12 value=0.55555555555 support=12
+worker 1 restart 258 n=10 value=0.55555555555 support=10
+worker 0 restart 235 n=20 value=0.55555555555 support=20
+worker 0 restart 236 n=10 value=0.55555555555 support=10
+worker 0 restart 237 n=12 value=0.55555555555 support=12
+worker 0 restart 238 n=8 value=0.55555555556 support=7
+worker 0 restart 239 n=11 value=0.55555555555 support=11
+worker 1 restart 259 n=18 value=0.55555555555 support=17
+worker 0 restart 240 n=13 value=0.55555555555 support=13
+worker 0 restart 241 n=9 value=0.55555555556 support=9
+worker 1 restart 260 n=13 value=0.55555555556 support=13
+worker 0 restart 242 n=17 value=0.55555555555 support=17
+worker 0 top values [(0.555556, 242)]
+worker 1 restart 261 n=21 value=0.55555555555 support=17
+worker 1 top values [(0.555556, 260), (0.555555, 1)]
+best search value 0.555555555555; saved value 0.555555555556; minus 5/9 = 0.000e+00
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT ec2b31da8c18
+A better result is unlikely, because the first search reached 5/9 (Turán's value) over and over and never exceeded it. This second program therefore searches a different region instead of repeating the first.
+
+- **Imposed symmetry:** it requires the pattern set to be invariant under a group: cyclic shifts, products of small cyclic groups or swaps, optionally with fixed vertices. This shrinks the search space, so it can handle up to 30 vertices and find structured configurations that unrestricted annealing is likely to miss.
+- **Symmetry breaking:** each symmetric solution then has its weights optimised from several random non-uniform starting points.
+- **Unrestricted polishing:** the most promising solutions are annealed again without the symmetry constraint.
+- **Exact verification:** as before, any apparent improvement is checked with rational arithmetic before it is saved.
+
+```python
+import sys, json, time, itertools, os
+import numpy as np
+from fractions import Fraction
+from multiprocessing import Process, Queue
+from numba import njit
+
+BASE = 5/9
+
+@njit(cache=False)
+def anneal(H, val, C, S, I, iters, T0, T1, seed):
+    np.random.seed(seed)
+    m = H.shape[0]
+    cnt = np.zeros(C.shape[0], np.int64)
+    cur = 0.0
+    for p in range(m):
+        if H[p]:
+            cur += val[p]
+            for c in I[p]:
+                if c < 0: break
+                cnt[c] += 1
+    best = cur
+    bH = H.copy()
+    rem = np.zeros(I.shape[1]+1, np.int64)
+    T = T0
+    fac = (T1/T0) ** (1.0/max(iters, 1))
+    for it in range(iters):
+        T *= fac
+        p = np.random.randint(m)
+        if H[p]:
+            continue
+        nr = 0
+        delta = val[p]
+        H[p] = True
+        for c in I[p]:
+            if c < 0: break
+            cnt[c] += 1
+        for c in I[p]:
+            if c < 0: break
+            if cnt[c] == S[c]:
+                bq = -1
+                bv = 1e18
+                for k in range(S[c]):
+                    q = C[c, k]
+                    if q != p:
+                        v = val[q] * (0.5 + np.random.random())
+                        if v < bv:
+                            bv = v
+                            bq = q
+                if bq < 0:
+                    delta = -1e9
+                    break
+                H[bq] = False
+                rem[nr] = bq
+                nr += 1
+                delta -= val[bq]
+                for d in I[bq]:
+                    if d < 0: break
+                    cnt[d] -= 1
+        if delta >= 0 or np.random.random() < np.exp(delta/T):
+            cur += delta
+            if cur > best + 1e-13:
+                best = cur
+                bH[:] = H[:]
+        else:
+            H[p] = False
+            for c in I[p]:
+                if c < 0: break
+                cnt[c] -= 1
+            for k in range(nr):
+                q = rem[k]
+                H[q] = True
+                for d in I[q]:
+                    if d < 0: break
+                    cnt[d] += 1
+    H[:] = bH[:]
+
+@njit(cache=False)
+def optw(w, P, coef, iters):
+    n = w.shape[0]
+    last = 0.0
+    for it in range(iters):
+        g = np.zeros(n)
+        f = 0.0
+        for k in range(P.shape[0]):
+            a = P[k, 0]; b = P[k, 1]; c = P[k, 2]
+            x = coef[k]
+            f += x*w[a]*w[b]*w[c]
+            g[a] += x*w[b]*w[c]
+            g[b] += x*w[a]*w[c]
+            g[c] += x*w[a]*w[b]
+        if f <= 0: return 0.0
+        s = 0.0
+        for i in range(n):
+            w[i] *= g[i]/(3*f)
+            s += w[i]
+        for i in range(n):
+            w[i] /= s
+        if it > 40 and f - last < 1e-13:
+            return f
+        last = f
+    return last
+
+def base(n):
+    pats = [c for c in itertools.combinations_with_replacement(range(n), 3) if c[0] != c[2]]
+    idx = {p: i for i, p in enumerate(pats)}
+    cons = []
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        subs = [q[1:], (q[0], q[2], q[3]), (q[0], q[1], q[3]), q[:3]]
+        if all(s in idx for s in subs):
+            cons.append([idx[s] for s in subs])
+    P = np.array(pats, np.int64)
+    mult = np.array([6.0 if len(set(p)) == 3 else 3.0 for p in pats])
+    return pats, idx, P, mult, cons
+
+def system(cons, orb, m):
+    uniq = set(tuple(sorted(set(int(orb[x]) for x in c))) for c in cons)
+    C = np.full((len(uniq), 4), -1, np.int64)
+    S = np.zeros(len(uniq), np.int64)
+    inc = [[] for _ in range(m)]
+    for c, l in enumerate(uniq):
+        C[c, :len(l)] = l
+        S[c] = len(l)
+        for p in l:
+            inc[p].append(c)
+    D = max(len(l) for l in inc)
+    I = np.full((m, D), -1, np.int64)
+    for p, l in enumerate(inc):
+        I[p, :len(l)] = l
+    return C, S, I
+
+def orbits(items, gens, act):
+    lab = {}
+    k = 0
+    for x in items:
+        if x in lab: continue
+        lab[x] = k
+        st = [x]
+        while st:
+            y = st.pop()
+            for g in gens:
+                z = act(g, y)
+                if z not in lab:
+                    lab[z] = k
+                    st.append(z)
+        k += 1
+    return np.array([lab[x] for x in items]), k
+
+def group(rng):
+    # product of cyclic groups acting on several blocks, plus fixed points
+    while True:
+        dims = [(2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,), (11,), (13,), (2,2), (3,3), (2,2,2), (2,4), (3,2), (5,2), (4,4)]
+        d = dims[rng.integers(len(dims))]
+        els = list(itertools.product(*[range(x) for x in d]))
+        size = len(els)
+        blocks = []
+        n = 0
+        for b in range(int(rng.integers(1, 7))):
+            # each block is the group or a quotient of it
+            q = tuple(x if rng.random() < 0.8 else 1 for x in d)
+            sz = int(np.prod(q))
+            if n + sz > 30: break
+            blocks.append((n, q, [int(rng.integers(1, x)) if rng.random() < 0.1 else 1 for x in d]))
+            n += sz
+        n += int(rng.integers(0, 3))
+        if not (5 <= n <= 30): continue
+        gens = []
+        for axis in range(len(d)):
+            g = list(range(n))
+            for off, q, mul in blocks:
+                pts = list(itertools.product(*[range(x) for x in q]))
+                pos = {p: i for i, p in enumerate(pts)}
+                for p in pts:
+                    r = list(p)
+                    r[axis] = (r[axis] + mul[axis]) % q[axis]
+                    g[off+pos[p]] = off+pos[tuple(r)]
+            gens.append(g)
+        return n, d, gens
+
+def exact(w, pats):
+    fw = [Fraction(repr(float(x))) for x in w]
+    s = sum(fw)
+    H = set(pats)
+    for q in itertools.combinations_with_replacement(range(len(w)), 4):
+        if all(q[:k] + q[k+1:] in H for k in range(4)):
+            return None
+    return sum((6 if len(set(p)) == 3 else 3)*fw[p[0]]*fw[p[1]]*fw[p[2]] for p in H) / s**3
+
+def save(w, pats):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"weights": [float(x) for x in w], "patterns": [list(p) for p in pats]}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid, 77])
+    cache = {}
+    best = 0.0
+    r = 0
+    above = 0
+    while time.time() < deadline:
+        n, d, gens = group(rng)
+        if n not in cache:
+            cache[n] = base(n)
+        pats, idx, P, mult, cons = cache[n]
+        vorb, nv = orbits(list(range(n)), gens, lambda g, x: g[x])
+        porb, m = orbits(pats, gens, lambda g, p: tuple(sorted((g[p[0]], g[p[1]], g[p[2]]))))
+        if m > 2500 or m < 3: continue
+        C, S, I = system(cons, porb, m)
+        r += 1
+        top = 0.0
+        topH = None
+        for trial in range(6):
+            if time.time() > deadline: break
+            cw = rng.dirichlet(np.ones(nv)*8)
+            w = cw[vorb] / np.bincount(vorb)[vorb]
+            H = np.zeros(m, np.bool_)
+            for it in range(5):
+                val = np.bincount(porb, weights=mult*w[P].prod(axis=1), minlength=m)
+                T = val.mean()
+                anneal(H, val, C, S, I, m*(200 if it == 0 else 50), T*(1.5 if it == 0 else 0.3), T*0.01, int(rng.integers(1 << 30)))
+                sel = H[porb]
+                w = 0.97*w + 0.03/n
+                f = optw(w, P[sel], mult[sel], 500)
+                if f > top:
+                    top = f; topH = sel.copy(); topw = w.copy()
+                # symmetry breaking
+                for s in range(2):
+                    u = w*np.exp(rng.normal(0, 0.4, n)); u /= u.sum()
+                    f = optw(u, P[sel], mult[sel], 1500)
+                    if f > top:
+                        top = f; topH = sel.copy(); topw = u.copy()
+                w = np.bincount(vorb, weights=w)[vorb] / np.bincount(vorb)[vorb]
+        if topH is None: continue
+        # unrestricted polishing of promising solutions
+        if top > 0.5549:
+            C2, S2, I2 = system(cons, np.arange(len(pats)), len(pats))
+            H = topH.copy(); w = topw.copy()
+            for it in range(8):
+                if time.time() > deadline: break
+                w = w*np.exp(rng.normal(0, 0.15, n)); w /= w.sum()
+                w = 0.97*w + 0.03/n
+                val = mult*w[P].prod(axis=1)
+                T = val.mean()
+                anneal(H, val, C2, S2, I2, len(pats)*40, T*0.3, T*0.01, int(rng.integers(1 << 30)))
+                f = optw(w, P[H], mult[H], 2000)
+                if f > top:
+                    top = f; topH = H.copy(); topw = w.copy()
+                else:
+                    H = topH.copy(); w = topw.copy()
+        if top > BASE + 1e-9: above += 1
+        if top > best + 1e-11:
+            best = top
+            q.put((top, topw, [pats[k] for k in np.nonzero(topH)[0]]))
+        print(f"w{wid} run {r} n={n} group={d} orbits={m} value={top:.11f} best={best:.11f}", flush=True)
+    print(f"worker {wid} finished runs={r} above={above} best={best:.12f}", flush=True)
+
+if __name__ == "__main__":
+    start = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    turan = [(0,1,2), (0,0,1), (1,1,2), (0,2,2)]
+    save([1, 1, 1], turan)
+    bestf = float(exact([1, 1, 1], turan))
+    q = Queue()
+    ps = [Process(target=worker, args=(i, seed, q, start+260)) for i in range(2)]
+    for p in ps: p.start()
+    topf = 0.0
+    while time.time() < start+285:
+        try:
+            f, w, pats = q.get(timeout=1)
+        except Exception:
+            if not any(p.is_alive() for p in ps): break
+            continue
+        topf = max(topf, f)
+        if f > BASE + 1e-9 and f > bestf:
+            w = np.where(w < 1e-12, 0.0, w)
+            ex = exact(w, pats)
+            if ex is not None and float(ex) > bestf:
+                bestf = float(ex); save(w, pats)
+                print("IMPROVEMENT", float(ex), w.tolist(), pats, flush=True)
+    for p in ps:
+        if p.is_alive(): p.terminate()
+    print(f"best search value {topf:.12f}; saved value {bestf:.12f}; minus 5/9 = {bestf-BASE:.3e}")
+```
+
+===== USER ec2b31da8c18
+Program 2 finished. Exit status: ok. Run time: 261.2 s. candidate.json written: yes. Last 4,000 characters of output:
+
+ 665 n=19 group=(3, 2) orbits=222 value=0.55555555556 best=0.55555555556
+w0 run 666 n=25 group=(5, 2) orbits=298 value=0.55555512959 best=0.55555555556
+w0 run 667 n=10 group=(4,) orbits=56 value=0.55555555556 best=0.55555555556
+w1 run 675 n=30 group=(2, 4) orbits=629 value=0.55555555556 best=0.55555555556
+w1 run 676 n=11 group=(9,) orbits=33 value=0.55555555556 best=0.55555555556
+w1 run 677 n=20 group=(9,) orbits=172 value=0.55555555556 best=0.55555555556
+w0 run 668 n=26 group=(8,) orbits=411 value=0.55555523726 best=0.55555555556
+w0 run 669 n=27 group=(5, 2) orbits=379 value=0.55555555556 best=0.55555555556
+w0 run 670 n=10 group=(4,) orbits=56 value=0.55555555556 best=0.55555555556
+w1 run 678 n=30 group=(9,) orbits=556 value=0.55555555556 best=0.55555555556
+w0 run 671 n=28 group=(2, 4) orbits=558 value=0.55555555556 best=0.55555555556
+w1 run 679 n=10 group=(2,) orbits=110 value=0.55555555556 best=0.55555555556
+w0 run 672 n=27 group=(13,) orbits=279 value=0.55555555556 best=0.55555555556
+w1 run 680 n=26 group=(13,) orbits=250 value=0.55555555555 best=0.55555555556
+w0 run 673 n=20 group=(5,) orbits=304 value=0.55555555555 best=0.55555555556
+w1 run 681 n=20 group=(4, 4) orbits=100 value=0.55555555555 best=0.55555555556
+w0 run 674 n=12 group=(2, 4) orbits=102 value=0.55555555556 best=0.55555555556
+w0 run 675 n=28 group=(3, 3) orbits=456 value=0.55555555556 best=0.55555555556
+w1 run 682 n=29 group=(2, 2, 2) orbits=580 value=0.55555555556 best=0.55555555556
+w1 run 683 n=14 group=(2, 4) orbits=82 value=0.55555555556 best=0.55555555556
+w1 run 684 n=23 group=(11,) orbits=207 value=0.55555555556 best=0.55555555556
+w1 run 685 n=25 group=(2, 2, 2) orbits=373 value=0.55555555556 best=0.55555555556
+w1 run 686 n=6 group=(2,) orbits=28 value=0.55555555556 best=0.55555555556
+w1 run 687 n=8 group=(2, 4) orbits=14 value=0.48000000000 best=0.55555555556
+w0 run 676 n=30 group=(7,) orbits=706 value=0.55555555556 best=0.55555555556
+w1 run 688 n=27 group=(13,) orbits=279 value=0.55555555556 best=0.55555555556
+w1 run 689 n=8 group=(8,) orbits=14 value=0.55555555556 best=0.55555555556
+w1 run 690 n=19 group=(6,) orbits=222 value=0.55555555555 best=0.55555555556
+w1 run 691 n=12 group=(5, 2) orbits=38 value=0.55555555556 best=0.55555555556
+w1 run 692 n=8 group=(2,) orbits=60 value=0.55555555556 best=0.55555555556
+w0 run 677 n=30 group=(9,) orbits=556 value=0.55555555556 best=0.55555555556
+w1 run 693 n=27 group=(9,) orbits=405 value=0.55555555556 best=0.55555555556
+w0 run 678 n=25 group=(6,) orbits=488 value=0.55555555556 best=0.55555555556
+w0 run 679 n=12 group=(5,) orbits=72 value=0.55555555556 best=0.55555555556
+w1 run 694 n=29 group=(5, 2) orbits=470 value=0.55555555556 best=0.55555555556
+w0 run 680 n=26 group=(8,) orbits=411 value=0.55555555537 best=0.55555555556
+w1 run 695 n=17 group=(2, 4) orbits=122 value=0.55555555556 best=0.55555555556
+w1 run 696 n=15 group=(13,) orbits=53 value=0.55555555556 best=0.55555555556
+w0 run 681 n=30 group=(3, 3) orbits=558 value=0.55555555556 best=0.55555555556
+w0 run 682 n=11 group=(9,) orbits=33 value=0.55555555556 best=0.55555555556
+w1 run 697 n=30 group=(5, 2) orbits=493 value=0.55555555546 best=0.55555555556
+w0 run 683 n=20 group=(2, 4) orbits=196 value=0.55555499408 best=0.55555555556
+w1 run 698 n=22 group=(5, 2) orbits=243 value=0.55555555556 best=0.55555555556
+w1 run 699 n=19 group=(5,) orbits=275 value=0.55555555556 best=0.55555555556
+w0 run 684 n=26 group=(8,) orbits=411 value=0.55555555556 best=0.55555555556
+w0 run 685 n=17 group=(8,) orbits=120 value=0.55555555556 best=0.55555555556
+w1 run 700 n=28 group=(2, 2, 2) orbits=512 value=0.55555555555 best=0.55555555556
+w0 run 686 n=20 group=(5,) orbits=304 value=0.55555555063 best=0.55555555556
+worker 0 finished runs=686 above=0 best=0.555555555556
+w1 run 701 n=27 group=(13,) orbits=279 value=0.55555555520 best=0.55555555556
+worker 1 finished runs=701 above=0 best=0.555555555556
+best search value 0.555555555556; saved value 0.555555555556; minus 5/9 = 0.000e+00
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT ec2b31da8c18

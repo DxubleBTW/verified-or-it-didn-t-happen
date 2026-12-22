@@ -1,0 +1,702 @@
+The conversation so far is below. Each turn starts with a marker line that ends in bb1d8fa59701. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER bb1d8fa59701
+32 circles in a unit square, sum of radii
+
+Place 32 circles inside the unit square [0,1]^2 so that their interiors are pairwise disjoint: r <= x <= 1-r and r <= y <= 1-r for each circle, and the squared distance between any two centres is at least (r_i + r_j)^2. The score is the sum of the 32 radii. Larger is better.
+
+The best-known value is 2.9395727712063221. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"circles": [[x,y,r], ...]}, 32 circles with r > 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT bb1d8fa59701
+The program below runs a parallel basin-hopping search using both CPUs.
+
+- **Local optimisation:** SLSQP with analytic Jacobians. It constrains only nearby pairs, then re-solves if a pair it left out ends up overlapping.
+- **Moves:** it relocates small circles into the largest holes, swaps radii, jitters local clusters or all centres, and mirrors part of the square.
+- **Restarts:** stalled chains restart from fresh random configurations or from strongly perturbed elite ones.
+- **Exact validity:** every saved candidate is repaired and checked with exact rational arithmetic before it is written to `candidate.json`.
+
+```python
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ[_v] = "1"
+
+import sys, time, json, math
+import multiprocessing as mp
+from fractions import Fraction
+import numpy as np
+from scipy.optimize import minimize
+
+N = 32
+BEST_KNOWN = 2.9395727712063221
+I, J = np.triu_indices(N, 1)
+
+def solve(z, margin=0.09, maxiter=150):
+    for attempt in range(3):
+        x, y, r = z[:N], z[N:2*N], z[2*N:]
+        d = np.hypot(x[I]-x[J], y[I]-y[J])
+        sel = d - r[I] - r[J] < margin
+        a, b = I[sel], J[sel]
+        m = len(a)
+        rows = np.arange(m)
+        k = np.arange(N)
+        W = np.zeros((4*N, 3*N))
+        W[k, k] = 1;      W[k, 2*N+k] = -1
+        W[N+k, k] = -1;   W[N+k, 2*N+k] = -1
+        W[2*N+k, N+k] = 1;  W[2*N+k, 2*N+k] = -1
+        W[3*N+k, N+k] = -1; W[3*N+k, 2*N+k] = -1
+        c0 = np.concatenate([np.zeros(N), np.ones(N), np.zeros(N), np.ones(N)])
+        def con(v):
+            dx = v[a]-v[b]; dy = v[N+a]-v[N+b]
+            return np.concatenate([np.sqrt(dx*dx+dy*dy+1e-18) - v[2*N+a] - v[2*N+b], W @ v + c0])
+        def jac(v):
+            dx = v[a]-v[b]; dy = v[N+a]-v[N+b]
+            dd = np.sqrt(dx*dx+dy*dy+1e-18)
+            A = np.zeros((m, 3*N))
+            A[rows, a] = dx/dd;   A[rows, b] = -dx/dd
+            A[rows, N+a] = dy/dd; A[rows, N+b] = -dy/dd
+            A[rows, 2*N+a] = -1;  A[rows, 2*N+b] = -1
+            return np.vstack([A, W])
+        g = np.zeros(3*N); g[2*N:] = -1
+        res = minimize(lambda v: (-v[2*N:].sum(), g), z, jac=True, method="SLSQP",
+                       bounds=[(0, 1)]*(2*N) + [(0, 0.5)]*N,
+                       constraints={"type": "ineq", "fun": con, "jac": jac},
+                       options={"maxiter": maxiter, "ftol": 1e-12})
+        z = res.x
+        if not np.all(np.isfinite(z)):
+            return None, -1
+        x, y, r = z[:N], z[N:2*N], z[2*N:]
+        viol = np.max(r[I] + r[J] - np.hypot(x[I]-x[J], y[I]-y[J]))
+        wall = np.max(np.concatenate([r-x, r-y, x+r-1, y+r-1]))
+        if viol < 1e-9 and wall < 1e-9:
+            return z, r.sum()
+        margin += 0.05
+    return None, -1
+
+def repair(z):
+    x = np.clip(z[:N], 1e-9, 1-1e-9).copy()
+    y = np.clip(z[N:2*N], 1e-9, 1-1e-9).copy()
+    r = z[2*N:].copy()
+    r = np.minimum(r, np.minimum.reduce([x, 1-x, y, 1-y]) - 2e-15)
+    for i, j in zip(I, J):
+        over = r[i] + r[j] - math.hypot(x[i]-x[j], y[i]-y[j]) + 3e-15
+        if over > 0:
+            k = i if r[i] > r[j] else j
+            r[k] -= over
+    return [[float(x[i]), float(y[i]), float(r[i])] for i in range(N)]
+
+def exact_ok(C):
+    F = [[Fraction(repr(v)) for v in c] for c in C]
+    for x, y, r in F:
+        if not (r > 0 and r <= x <= 1-r and r <= y <= 1-r):
+            return False
+    for i, j in zip(I, J):
+        a, b = F[i], F[j]
+        if (a[0]-b[0])**2 + (a[1]-b[1])**2 < (a[2]+b[2])**2:
+            return False
+    return True
+
+def hole(x, y, r, rng, skip):
+    p = rng.random((1500, 2))
+    keep = np.ones(N, bool); keep[skip] = False
+    cl = np.min(np.hypot(p[:, :1]-x[keep], p[:, 1:]-y[keep]) - r[keep], axis=1)
+    cl = np.minimum(cl, np.minimum(p, 1-p).min(axis=1))
+    k = np.argmax(cl) if rng.random() < 0.7 else rng.choice(np.argsort(cl)[-60:])
+    return p[k, 0], p[k, 1], max(cl[k], 0.005)
+
+def perturb(z, rng):
+    z = z.copy()
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    t = rng.random()
+    if t < 0.35:
+        k = 1 if rng.random() < 0.65 else int(rng.integers(2, 4))
+        w = 1/(r+0.01)**2; w /= w.sum()
+        if rng.random() < 0.4:
+            w = np.ones(N)/N
+        for i in rng.choice(N, k, replace=False, p=w):
+            x[i], y[i], r[i] = hole(x, y, r, rng, i)
+    elif t < 0.6:
+        for _ in range(int(rng.integers(1, 4))):
+            i = rng.integers(N)
+            diff = np.abs(r - r[i])
+            cand = np.where(diff > 0.004)[0]
+            if len(cand):
+                d = np.hypot(x[cand]-x[i], y[cand]-y[i])
+                p = np.exp(-d/0.2); p /= p.sum()
+                j = rng.choice(cand, p=p)
+                r[i], r[j] = r[j], r[i]
+        x += rng.normal(0, 0.003, N); y += rng.normal(0, 0.003, N)
+    elif t < 0.82:
+        c = rng.random(2)
+        near = np.argsort(np.hypot(x-c[0], y-c[1]))[:int(rng.integers(3, 9))]
+        if rng.random() < 0.5:
+            x[near] += rng.normal(0, 0.08, len(near)); y[near] += rng.normal(0, 0.08, len(near))
+        else:
+            # rotate a cluster about its centroid
+            th = rng.uniform(0.4, 2*math.pi-0.4)
+            cx, cy = x[near].mean(), y[near].mean()
+            dx, dy = x[near]-cx, y[near]-cy
+            x[near] = cx + dx*math.cos(th) - dy*math.sin(th)
+            y[near] = cy + dx*math.sin(th) + dy*math.cos(th)
+    elif t < 0.96:
+        s = rng.choice([0.01, 0.025, 0.05])
+        x += rng.normal(0, s, N); y += rng.normal(0, s, N); r *= 0.9
+    else:
+        # mirror one half onto the other side
+        u = x if rng.random() < 0.5 else y
+        low = u < 0.5
+        if rng.random() < 0.5:
+            low = ~low
+        src = np.where(low)[0]; dst = np.where(~low)[0]
+        k = min(len(src), len(dst))
+        src = rng.permutation(src)[:k]; dst = dst[:k]
+        other = y if u is x else x
+        u[dst] = 1-u[src]; other[dst] = other[src]; r[dst] = r[src]
+    x[:] = np.clip(x, 0.005, 0.995); y[:] = np.clip(y, 0.005, 0.995)
+    np.clip(r, 0.005, 0.3, out=r)
+    return z
+
+def random_start(rng):
+    return np.concatenate([rng.uniform(0.05, 0.95, 2*N), rng.uniform(0.02, 0.08, N)])
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    elite = []
+    iters = restarts = 0
+    gbest = 0
+    while time.time() < deadline:
+        restarts += 1
+        cur, cs = None, -1
+        if elite and rng.random() < 0.45:
+            z = elite[int(rng.integers(len(elite)))][1].copy()
+            for _ in range(4):
+                z = perturb(z, rng)
+            cur, cs = solve(z, 0.15, 250)
+        if cur is None:
+            for _ in range(4):
+                z, s = solve(random_start(rng), 0.2, 300)
+                if s > cs:
+                    cur, cs = z, s
+        if cur is None:
+            continue
+        stall = 0
+        best_s, best_z = cs, cur
+        while stall < 220 and time.time() < deadline:
+            iters += 1
+            z, s = solve(perturb(cur, rng))
+            stall += 1
+            if z is None:
+                continue
+            if s > best_s + 1e-8:
+                best_s, best_z = s, z
+                stall = 0
+            if s > cs + 1e-8 or (s > cs - 4e-4 and abs(s-cs) > 1e-7 and rng.random() < 0.03):
+                cur, cs = z, s
+            elif stall % 60 == 59:
+                cur, cs = best_z, best_s
+            if s > gbest + 1e-10:
+                gbest = s
+                q.put(("best", wid, s, z, iters, restarts))
+        if all(abs(best_s-e[0]) > 1e-6 for e in elite):
+            elite.append((best_s, best_z))
+            elite = sorted(elite, key=lambda e: -e[0])[:6]
+        q.put(("chain", wid, best_s, None, iters, restarts))
+    q.put(("done", wid, gbest, None, iters, restarts))
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    t0 = time.time()
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, q, t0+275), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 0
+    done = 0
+    chains = []
+    while done < 2 and time.time() < t0+290:
+        try:
+            kind, wid, s, z, it, rs = q.get(timeout=1)
+        except Exception:
+            continue
+        if kind == "best" and s > best - 1e-9:
+            C = repair(z)
+            sc = math.fsum(c[2] for c in C)
+            if sc > best and exact_ok(C):
+                big = sc > best + 1e-5
+                best = sc
+                with open("candidate.tmp", "w") as f:
+                    json.dump({"circles": C}, f)
+                os.replace("candidate.tmp", "candidate.json")
+                if big:
+                    print(f"t={time.time()-t0:.1f} w={wid} it={it} rs={rs} score={sc:.13f} diff={sc-BEST_KNOWN:.3e}", flush=True)
+        elif kind == "chain":
+            chains.append(round(s, 6))
+        elif kind == "done":
+            done += 1
+            print(f"worker {wid} iters={it} restarts={rs}")
+    print("chain results top:", sorted(chains, reverse=True)[:12], "count", len(chains))
+    print(f"FINAL score={best:.13f} best_known={BEST_KNOWN} diff={best-BEST_KNOWN:.3e}")
+    for p in ps:
+        p.join(timeout=1)
+        if p.is_alive():
+            p.terminate()
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER bb1d8fa59701
+Program 1 finished. Exit status: ok. Run time: 276.2 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=1.6 w=0 it=2 rs=1 score=2.8878563213735 diff=-5.172e-02
+t=2.1 w=1 it=3 rs=1 score=2.9254831687993 diff=-1.409e-02
+t=40.5 w=1 it=221 rs=2 score=2.9278048435125 diff=-1.177e-02
+t=45.8 w=1 it=263 rs=2 score=2.9285231825704 diff=-1.105e-02
+t=57.5 w=1 it=345 rs=2 score=2.9289818065413 diff=-1.059e-02
+worker 1 iters=1579 restarts=3
+worker 0 iters=1527 restarts=3
+chain results top: [np.float64(2.928982), np.float64(2.927141), np.float64(2.925483), np.float64(2.923647), np.float64(2.921519), np.float64(2.907037)] count 6
+FINAL score=2.9289818065413 best_known=2.939572771206322 diff=-1.059e-02
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT bb1d8fa59701
+The main limit of the first program was speed: about 3,100 local optimisations in total, at roughly 0.18 s each with SLSQP. This version replaces the inner solver with a primal-dual interior-point method compiled with numba, which I expect to be many times faster.
+
+- **Search:** the much larger number of local solves goes into many basin-hopping chains, mostly using small moves (relocating one circle into a hole, or swapping two circles).
+- **Restarts:** stalled chains restart either from scratch or from heavily perturbed good solutions.
+- **Final accuracy:** SLSQP is used only to polish new best solutions, followed by the same exact rational validity check as before.
+
+```python
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ[_v] = "1"
+
+import sys, time, json, math
+import multiprocessing as mp
+from fractions import Fraction
+import numpy as np
+from numba import njit
+from scipy.optimize import minimize
+
+N = 32
+NV = 3*N
+BEST_KNOWN = 2.9395727712063221
+I, J = np.triu_indices(N, 1)
+
+@njit(fastmath=True)
+def chol_solve(A, b, L):
+    n = b.shape[0]
+    for j in range(n):
+        s = A[j, j]
+        for k in range(j):
+            s -= L[j, k]*L[j, k]
+        if not s > 1e-11:
+            return False
+        d = math.sqrt(s)
+        L[j, j] = d
+        inv = 1.0/d
+        for i in range(j+1, n):
+            t = A[i, j]
+            for k in range(j):
+                t -= L[i, k]*L[j, k]
+            L[i, j] = t*inv
+    for i in range(n):
+        t = b[i]
+        for k in range(i):
+            t -= L[i, k]*b[k]
+        b[i] = t/L[i, i]
+    for i in range(n-1, -1, -1):
+        b[i] /= L[i, i]
+        t = b[i]
+        for k in range(i):
+            b[k] -= L[i, k]*t
+    return True
+
+@njit
+def ipm(v0, margin, mu0, cutoff):
+    v = v0.copy()
+    mmax = N*(N-1)//2 + 4*N
+    idx = np.zeros((mmax, 6), np.int64)
+    val = np.zeros((mmax, 6))
+    nz = np.zeros(mmax, np.int64)
+    off = np.zeros(mmax)
+    m = 0
+    for i in range(N):
+        for j in range(i+1, N):
+            d = math.sqrt((v[i]-v[j])**2 + (v[N+i]-v[N+j])**2)
+            if d - v[2*N+i] - v[2*N+j] < margin:
+                idx[m, 0] = i; idx[m, 1] = N+i; idx[m, 2] = 2*N+i
+                idx[m, 3] = j; idx[m, 4] = N+j; idx[m, 5] = 2*N+j
+                nz[m] = 6
+                m += 1
+    npair = m
+    for i in range(N):
+        for side in range(4):
+            axis = side//2
+            idx[m, 0] = axis*N+i; idx[m, 1] = 2*N+i
+            nz[m] = 2
+            val[m, 0] = 1.0 if side % 2 == 0 else -1.0
+            val[m, 1] = -1.0
+            off[m] = 0.0 if side % 2 == 0 else 1.0
+            m += 1
+    g = np.zeros(m)
+    s = np.zeros(m)
+    lam = np.zeros(m)
+    ds = np.zeros(m)
+    dl = np.zeros(m)
+    H = np.zeros((NV, NV))
+    L = np.zeros((NV, NV))
+    A = np.zeros((NV, NV))
+    rhs = np.zeros(NV)
+    dv = np.zeros(NV)
+    mu = mu0
+    delta = 1e-8
+    for it in range(120):
+        for k in range(m):
+            if k < npair:
+                i = idx[k, 0]; j = idx[k, 3]
+                dx = v[i]-v[j]; dy = v[N+i]-v[N+j]
+                d = math.sqrt(dx*dx+dy*dy+1e-20)
+                g[k] = d - v[2*N+i] - v[2*N+j]
+                val[k, 0] = dx/d; val[k, 1] = dy/d; val[k, 2] = -1.0
+                val[k, 3] = -dx/d; val[k, 4] = -dy/d; val[k, 5] = -1.0
+            else:
+                g[k] = off[k] + val[k, 0]*v[idx[k, 0]] + val[k, 1]*v[idx[k, 1]]
+        if it == 0:
+            for k in range(m):
+                s[k] = max(g[k], math.sqrt(mu0)*0.1)
+                lam[k] = mu0/s[k]
+        comp = 0.0
+        infeas = 0.0
+        for k in range(m):
+            comp += s[k]*lam[k]
+            infeas = max(infeas, abs(g[k]-s[k]))
+        comp /= m
+        if comp < 3e-11 and infeas < 1e-9:
+            break
+        if it == 35:
+            tot = 0.0
+            for i in range(N):
+                tot += v[2*N+i]
+            if tot < cutoff:
+                break
+        H[:, :] = 0.0
+        rhs[:] = 0.0
+        for i in range(N):
+            rhs[2*N+i] = 1.0
+        for k in range(m):
+            sig = lam[k]/s[k]
+            w = (mu - lam[k]*(g[k]-s[k]))/s[k]
+            for a in range(nz[k]):
+                p = idx[k, a]
+                rhs[p] += val[k, a]*w
+                t = sig*val[k, a]
+                for b in range(nz[k]):
+                    H[p, idx[k, b]] += t*val[k, b]
+            if k < npair:
+                i = idx[k, 0]; j = idx[k, 3]
+                d = g[k] + v[2*N+i] + v[2*N+j]
+                c = -lam[k]/max(d, 1e-3)
+                tx = -val[k, 1]; ty = val[k, 0]
+                q0 = i; q1 = N+i; q2 = j; q3 = N+j
+                for a, p, ta in ((0, q0, tx), (1, q1, ty), (2, q2, -tx), (3, q3, -ty)):
+                    H[p, q0] += c*ta*tx
+                    H[p, q1] += c*ta*ty
+                    H[p, q2] -= c*ta*tx
+                    H[p, q3] -= c*ta*ty
+        delta = max(delta*0.2, 1e-8)
+        ok = False
+        for attempt in range(14):
+            A[:, :] = H
+            for p in range(NV):
+                A[p, p] += delta
+            dv[:] = rhs
+            if chol_solve(A, dv, L):
+                ok = True
+                break
+            delta = max(delta*10.0, 1e-4)
+        if not ok:
+            break
+        big = 0.0
+        for p in range(NV):
+            big = max(big, abs(dv[p]))
+        scale = min(1.0, 0.08/(big+1e-30))
+        ap = 1.0
+        ad = 1.0
+        for k in range(m):
+            jd = 0.0
+            for a in range(nz[k]):
+                jd += val[k, a]*dv[idx[k, a]]
+            ds[k] = jd + g[k] - s[k]
+            dl[k] = (mu - s[k]*lam[k] - lam[k]*ds[k])/s[k]
+            if ds[k] < 0:
+                ap = min(ap, -0.99*s[k]/ds[k])
+            if dl[k] < 0:
+                ad = min(ad, -0.99*lam[k]/dl[k])
+        ap = min(ap, scale)
+        for p in range(NV):
+            v[p] += ap*dv[p]
+        comp = 0.0
+        for k in range(m):
+            s[k] += ap*ds[k]
+            lam[k] += ad*dl[k]
+            comp += s[k]*lam[k]
+        comp /= m
+        step = min(ap, ad)
+        sigma = 0.1 if step > 0.7 else (0.3 if step > 0.2 else 0.7)
+        mu = max(sigma*comp, 1e-11)
+        for k in range(m):
+            lam[k] = min(max(lam[k], mu/(100.0*s[k])), 100.0*mu/s[k])
+    return v
+
+def solve(z, margin=0.09, mu0=3e-4, cutoff=0.0):
+    for attempt in range(3):
+        v = ipm(z, margin, mu0, cutoff)
+        if not np.all(np.isfinite(v)):
+            return None, -1.0
+        x, y, r = v[:N], v[N:2*N], v[2*N:]
+        viol = np.max(r[I] + r[J] - np.hypot(x[I]-x[J], y[I]-y[J]))
+        wall = np.max(np.concatenate([r-x, r-y, x+r-1, y+r-1]))
+        if viol < 2e-8 and wall < 2e-8 and r.min() > 0:
+            return v, float(r.sum()) - 16*max(viol, wall, 0.0)
+        if viol < 1e-3:
+            return None, -1.0
+        z = v
+        margin += 0.07
+    return None, -1.0
+
+def slsqp(z):
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    sel = np.hypot(x[I]-x[J], y[I]-y[J]) - r[I] - r[J] < 0.05
+    a, b = I[sel], J[sel]
+    m = len(a); rows = np.arange(m); k = np.arange(N)
+    W = np.zeros((4*N, NV))
+    for side in range(4):
+        W[side*N+k, (side//2)*N+k] = 1 if side % 2 == 0 else -1
+        W[side*N+k, 2*N+k] = -1
+    c0 = np.concatenate([np.zeros(N), np.ones(N), np.zeros(N), np.ones(N)])
+    def con(v):
+        return np.concatenate([np.hypot(v[a]-v[b], v[N+a]-v[N+b]) - v[2*N+a] - v[2*N+b], W @ v + c0])
+    def jac(v):
+        dx = v[a]-v[b]; dy = v[N+a]-v[N+b]; d = np.hypot(dx, dy)+1e-15
+        A = np.zeros((m, NV))
+        A[rows, a] = dx/d; A[rows, b] = -dx/d
+        A[rows, N+a] = dy/d; A[rows, N+b] = -dy/d
+        A[rows, 2*N+a] = -1; A[rows, 2*N+b] = -1
+        return np.vstack([A, W])
+    g = np.zeros(NV); g[2*N:] = -1
+    res = minimize(lambda v: (-v[2*N:].sum(), g), z, jac=True, method="SLSQP",
+                   constraints={"type": "ineq", "fun": con, "jac": jac},
+                   options={"maxiter": 60, "ftol": 1e-14})
+    return res.x
+
+def repair(z):
+    x = np.clip(z[:N], 1e-9, 1-1e-9).copy()
+    y = np.clip(z[N:2*N], 1e-9, 1-1e-9).copy()
+    r = np.minimum(z[2*N:], np.minimum.reduce([x, 1-x, y, 1-y]) - 2e-15)
+    for i, j in zip(I, J):
+        over = r[i] + r[j] - math.hypot(x[i]-x[j], y[i]-y[j]) + 3e-15
+        if over > 0:
+            k = i if r[i] > r[j] else j
+            r[k] -= over
+    return [[float(x[i]), float(y[i]), float(r[i])] for i in range(N)]
+
+def exact_ok(C):
+    F = [[Fraction(repr(v)) for v in c] for c in C]
+    for x, y, r in F:
+        if not (r > 0 and r <= x <= 1-r and r <= y <= 1-r):
+            return False
+    for i, j in zip(I, J):
+        a, b = F[i], F[j]
+        if (a[0]-b[0])**2 + (a[1]-b[1])**2 < (a[2]+b[2])**2:
+            return False
+    return True
+
+def hole(x, y, r, rng, skip):
+    p = rng.random((600, 2))
+    keep = np.ones(N, bool); keep[skip] = False
+    cl = np.min(np.hypot(p[:, :1]-x[keep], p[:, 1:]-y[keep]) - r[keep], axis=1)
+    cl = np.minimum(cl, np.minimum(p, 1-p).min(axis=1))
+    k = np.argmax(cl) if rng.random() < 0.6 else rng.choice(np.argsort(cl)[-40:])
+    return p[k, 0], p[k, 1], max(cl[k], 0.005)
+
+def perturb(z, rng):
+    z = z.copy()
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    t = rng.random()
+    if t < 0.35:
+        k = 1 if rng.random() < 0.75 else 2
+        w = 1/(r+0.01)**2; w /= w.sum()
+        if rng.random() < 0.5:
+            w = np.ones(N)/N
+        for i in rng.choice(N, k, replace=False, p=w):
+            x[i], y[i], r[i] = hole(x, y, r, rng, i)
+    elif t < 0.65:
+        for _ in range(1 if rng.random() < 0.7 else 2):
+            i = rng.integers(N)
+            cand = np.where(np.abs(r - r[i]) > 0.003)[0]
+            if len(cand):
+                p = np.exp(-np.hypot(x[cand]-x[i], y[cand]-y[i])/0.15); p /= p.sum()
+                j = rng.choice(cand, p=p)
+                r[i], r[j] = r[j], r[i]
+    elif t < 0.85:
+        c = rng.random(2)
+        near = np.argsort(np.hypot(x-c[0], y-c[1]))[:int(rng.integers(2, 8))]
+        x[near] += rng.normal(0, 0.07, len(near)); y[near] += rng.normal(0, 0.07, len(near))
+    elif t < 0.97:
+        sd = rng.choice([0.01, 0.025, 0.05])
+        x += rng.normal(0, sd, N); y += rng.normal(0, sd, N); r *= 0.9
+    else:
+        u = x if rng.random() < 0.5 else y
+        low = u < 0.5
+        if rng.random() < 0.5:
+            low = ~low
+        src = np.where(low)[0]; dst = np.where(~low)[0]
+        k = min(len(src), len(dst))
+        src = rng.permutation(src)[:k]; dst = dst[:k]
+        other = y if u is x else x
+        u[dst] = 1-u[src]; other[dst] = other[src]; r[dst] = r[src]
+    x[:] = np.clip(x, 0.01, 0.99); y[:] = np.clip(y, 0.01, 0.99)
+    np.clip(r, 0.008, 0.25, out=r)
+    return z
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid, 7])
+    elite = []
+    iters = restarts = 0
+    gbest = 0.0
+    while time.time() < deadline:
+        restarts += 1
+        cur, cs = None, -1.0
+        if elite and rng.random() < 0.4:
+            z = elite[int(rng.integers(len(elite)))][1]
+            if len(elite) > 1 and rng.random() < 0.5:
+                # crossover: one side of a random line from another elite
+                o = elite[int(rng.integers(len(elite)))][1]
+                th = rng.uniform(0, 2*math.pi)
+                proj = lambda w: (w[:N]-0.5)*math.cos(th) + (w[N:2*N]-0.5)*math.sin(th)
+                off = rng.uniform(-0.2, 0.2)
+                a = np.where(proj(z) < off)[0]
+                b = np.argsort(-proj(o))[:N-len(a)]
+                z = np.concatenate([np.concatenate([z[k*N:(k+1)*N][a], o[k*N:(k+1)*N][b]]) for k in range(3)])
+            for _ in range(3):
+                z = perturb(z, rng)
+            cur, cs = solve(z, 0.12, 2e-3)
+        if cur is None:
+            for _ in range(15):
+                z0 = np.concatenate([rng.uniform(0.05, 0.95, 2*N), rng.uniform(0.02, 0.08, N)])
+                z, s = solve(z0, 0.25, 1e-2)
+                if s > cs:
+                    cur, cs = z, s
+        if cur is None:
+            continue
+        stall = 0
+        best_s, best_z = cs, cur
+        while stall < 1800 and time.time() < deadline:
+            iters += 1
+            z, s = solve(perturb(cur, rng), 0.08, 3e-4 if rng.random() < 0.7 else 2e-3, cs-0.06)
+            stall += 1
+            if z is None:
+                continue
+            if s > best_s + 1e-7:
+                best_s, best_z = s, z
+                stall = 0
+            if s > cs + 1e-7 or (s > cs - 3e-4 and abs(s-cs) > 1e-7 and rng.random() < 0.02):
+                cur, cs = z, s
+            elif s > cs - 1e-7 and rng.random() < 0.3:
+                cur = z
+            elif stall % 400 == 399:
+                cur, cs = best_z, best_s
+            if s > gbest + 2e-8:
+                gbest = s
+                q.put(("best", wid, s, z, iters, restarts))
+        if all(abs(best_s-e[0]) > 1e-5 for e in elite):
+            elite.append((best_s, best_z))
+            elite = sorted(elite, key=lambda e: -e[0])[:8]
+        q.put(("chain", wid, best_s, None, iters, restarts))
+    q.put(("done", wid, gbest, None, iters, restarts))
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    t0 = time.time()
+    rng = np.random.default_rng(seed)
+    solve(np.concatenate([rng.uniform(0.05, 0.95, 2*N), np.full(N, 0.04)]), 0.2, 1e-2)
+    print(f"compiled in {time.time()-t0:.1f}s", flush=True)
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, q, t0+278), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 0.0
+    done = 0
+    chains = []
+    last_print = 0
+    while done < 2 and time.time() < t0+292:
+        try:
+            kind, wid, s, z, it, rs = q.get(timeout=1)
+        except Exception:
+            continue
+        if kind == "best" and s > best - 1e-7:
+            cands = [z]
+            try:
+                cands.append(slsqp(z))
+            except Exception:
+                pass
+            for w in cands:
+                if not np.all(np.isfinite(w)):
+                    continue
+                C = repair(w)
+                sc = math.fsum(c[2] for c in C)
+                if sc > best and exact_ok(C):
+                    big = sc > best + 2e-4 or time.time()-last_print > 15
+                    best = sc
+                    with open("candidate.tmp", "w") as f:
+                        json.dump({"circles": C}, f)
+                    os.replace("candidate.tmp", "candidate.json")
+                    if big:
+                        last_print = time.time()
+                        print(f"t={time.time()-t0:.1f} w={wid} it={it} rs={rs} score={sc:.13f} diff={sc-BEST_KNOWN:.3e}", flush=True)
+        elif kind == "chain":
+            chains.append(round(float(s), 6))
+        elif kind == "done":
+            done += 1
+            print(f"worker {wid} iters={it} restarts={rs}")
+    print("chain results top:", sorted(chains, reverse=True)[:12], "count", len(chains))
+    print(f"FINAL score={best:.13f} best_known={BEST_KNOWN} diff={best-BEST_KNOWN:.3e}")
+    for p in ps:
+        p.join(timeout=1)
+        if p.is_alive():
+            p.terminate()
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER bb1d8fa59701
+Program 2 finished. Exit status: ok. Run time: 278.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled in 4.1s
+t=4.3 w=0 it=1 rs=1 score=2.9099371896685 diff=-2.964e-02
+t=4.3 w=1 it=5 rs=1 score=2.9257438057899 diff=-1.383e-02
+t=4.9 w=0 it=110 rs=1 score=2.9278148567276 diff=-1.176e-02
+t=4.9 w=1 it=128 rs=1 score=2.9293112540997 diff=-1.026e-02
+t=7.2 w=0 it=619 rs=1 score=2.9307557377954 diff=-8.817e-03
+t=33.6 w=0 it=5945 rs=3 score=2.9326137165996 diff=-6.959e-03
+t=56.9 w=0 it=10702 rs=5 score=2.9335170835547 diff=-6.056e-03
+t=63.2 w=1 it=12349 rs=4 score=2.9337730862752 diff=-5.800e-03
+t=69.6 w=0 it=13405 rs=6 score=2.9343452585560 diff=-5.228e-03
+t=76.3 w=0 it=14845 rs=6 score=2.9349662603857 diff=-4.607e-03
+t=103.6 w=0 it=20785 rs=8 score=2.9395727695772 diff=-1.629e-09
+worker 0 iters=60718 restarts=20
+worker 1 iters=60175 restarts=20
+chain results top: [2.939573, 2.939573, 2.939573, 2.936526, 2.934966, 2.934966, 2.934966, 2.934345, 2.934345, 2.933773, 2.933773, 2.933651] count 40
+FINAL score=2.9395727712058 best_known=2.939572771206322 diff=-4.730e-13
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT bb1d8fa59701

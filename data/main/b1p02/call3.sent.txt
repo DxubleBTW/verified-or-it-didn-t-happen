@@ -1,0 +1,1009 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 896f96a95e64. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 896f96a95e64
+Tammes problem, 50 points
+
+Place 50 points on the unit sphere in R^3. The score is the smallest Euclidean distance between two different entries of the list, so a repeated point gives 0. Larger is better. Each submitted vector is divided by its length before scoring.
+
+The best-known value is 0.513472084681. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]}, 50 nonzero vectors with entries of absolute value at most 10. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 896f96a95e64
+This program runs a two-process search. Each worker does random and symmetric starts plus basin hopping, minimising a smoothed max-type energy with L-BFGS. Promising candidates are then polished with sequential linear programming to near machine precision. I have not run it. It stops itself at about 275 s, and the output shows the best score, its difference from the best-known value, and the most frequent top local optima.
+
+```python
+import os
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMBA_NUM_THREADS"):
+    os.environ[_k] = "1"
+import sys, time, json, math, queue
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+from scipy.optimize import linprog
+from scipy.sparse import coo_matrix
+
+N = 50
+BEST = 0.513472084681
+T_END = 275.0
+IU, JU = np.triu_indices(N, 1)
+
+
+def normalize(x):
+    return x / np.linalg.norm(x, axis=1)[:, None]
+
+
+def score(x):
+    y = normalize(x)
+    d = y[IU] - y[JU]
+    return math.sqrt((d * d).sum(1).min())
+
+
+@njit(cache=False)
+def func(x, p, g, r2):
+    n = x.shape[0]
+    m = 1e300
+    k = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            a = x[i, 0] - x[j, 0]
+            b = x[i, 1] - x[j, 1]
+            c = x[i, 2] - x[j, 2]
+            r = a * a + b * b + c * c + 1e-14
+            r2[k] = r
+            k += 1
+            if r < m:
+                m = r
+    g[:] = 0.0
+    cut = m * math.exp(min(36.0 / p, 50.0))
+    S = 0.0
+    k = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            r = r2[k]
+            k += 1
+            if r < cut:
+                w = math.exp(p * math.log(m / r))
+                S += w
+                w = -2.0 * w / r
+                for q in range(3):
+                    t = w * (x[i, q] - x[j, q])
+                    g[i, q] += t
+                    g[j, q] -= t
+    for i in range(n):
+        dot = 0.0
+        for q in range(3):
+            g[i, q] /= S
+            dot += g[i, q] * x[i, q]
+        for q in range(3):
+            g[i, q] -= dot * x[i, q]
+    return math.log(S) / p - math.log(m)
+
+
+@njit(cache=False)
+def lbfgs(x, p, maxit, tol):
+    n = x.shape[0]
+    M = 10
+    Sm = np.zeros((M, n, 3))
+    Ym = np.zeros((M, n, 3))
+    rho = np.zeros(M)
+    al = np.zeros(M)
+    g = np.zeros((n, 3))
+    gn = np.zeros((n, 3))
+    r2 = np.zeros(n * (n - 1) // 2)
+    f = func(x, p, g, r2)
+    cnt = 0
+    small = 0
+    for it in range(maxit):
+        d = -g.copy()
+        lo = max(0, cnt - M)
+        for k in range(cnt - 1, lo - 1, -1):
+            h = k % M
+            al[h] = rho[h] * np.sum(Sm[h] * d)
+            d -= al[h] * Ym[h]
+        if cnt > 0:
+            h = (cnt - 1) % M
+            d *= 1.0 / (rho[h] * np.sum(Ym[h] * Ym[h]))
+        else:
+            d *= 0.1 / p
+        for k in range(lo, cnt):
+            h = k % M
+            be = rho[h] * np.sum(Ym[h] * d)
+            d += (al[h] - be) * Sm[h]
+        gd = np.sum(g * d)
+        if gd >= 0:
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        mx = np.max(np.abs(d))
+        cap = 0.1
+        if mx > cap:
+            d *= cap / mx
+            gd *= cap / mx
+        st = 1.0
+        ok = False
+        xn = x
+        fn = f
+        for ls in range(20):
+            xn = x + st * d
+            for i in range(n):
+                l = math.sqrt(xn[i, 0]**2 + xn[i, 1]**2 + xn[i, 2]**2)
+                for q in range(3):
+                    xn[i, q] /= l
+            fn = func(xn, p, gn, r2)
+            if fn <= f + 1e-4 * st * gd:
+                ok = True
+                break
+            st *= 0.35
+        if not ok:
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        s = xn - x
+        y = gn - g
+        sy = np.sum(s * y)
+        if sy > 1e-18:
+            h = cnt % M
+            Sm[h] = s
+            Ym[h] = y
+            rho[h] = 1.0 / sy
+            cnt += 1
+        df = f - fn
+        x = xn
+        f = fn
+        g[:] = gn
+        if df < tol:
+            small += 1
+            if small >= 4:
+                break
+        else:
+            small = 0
+    return x, f
+
+
+@njit(cache=False)
+def descend(x, p0):
+    p = p0
+    f = 0.0
+    while p < 5000.0:
+        x, f = lbfgs(x, p, 120, 1e-4 / p)
+        p *= 4.0
+    x, f = lbfgs(x, 4096.0, 150, 1e-9)
+    m = 1e300
+    n = x.shape[0]
+    for i in range(n):
+        for j in range(i + 1, n):
+            r = ((x[i, 0] - x[j, 0])**2 + (x[i, 1] - x[j, 1])**2
+                 + (x[i, 2] - x[j, 2])**2)
+            if r < m:
+                m = r
+    return x, f, math.sqrt(m)
+
+
+def polish(x, deadline, trust=0.003, maxit=45):
+    x = normalize(x)
+
+    def mind2(z):
+        d = z[IU] - z[JU]
+        return (d * d).sum(1)
+
+    d2 = mind2(x)
+    m = d2.min()
+    for it in range(maxit):
+        if trust < 1e-13 or time.time() > deadline:
+            break
+        a = np.zeros((N, 3))
+        a[np.arange(N), np.argmin(np.abs(x), axis=1)] = 1.0
+        e1 = normalize(np.cross(x, a))
+        e2 = np.cross(x, e1)
+        sel = np.where(d2 < (math.sqrt(m) + 4 * trust + 1e-12)**2)[0]
+        I, J = IU[sel], JU[sel]
+        D = 2 * (x[I] - x[J])
+        K = len(sel)
+        r = np.arange(K)
+        rows = np.concatenate([r, r, r, r, r])
+        cols = np.concatenate([2 * I, 2 * I + 1, 2 * J, 2 * J + 1,
+                               np.full(K, 2 * N)])
+        vals = np.concatenate([-(D * e1[I]).sum(1), -(D * e2[I]).sum(1),
+                               (D * e1[J]).sum(1), (D * e2[J]).sum(1),
+                               np.ones(K)])
+        A = coo_matrix((vals, (rows, cols)), shape=(K, 2 * N + 1)).tocsr()
+        c = np.zeros(2 * N + 1)
+        c[-1] = -1.0
+        bounds = [(-1, 1)] * (2 * N) + [(None, 10.0)]
+        try:
+            res = linprog(c, A_ub=A, b_ub=(d2[sel] - m) / trust,
+                          bounds=bounds, method="highs")
+        except Exception:
+            break
+        if res.x is None:
+            trust *= 0.25
+            continue
+        pred = res.x[-1] * trust
+        if pred < 1e-16:
+            break
+        u = res.x[:-1].reshape(N, 2) * trust
+        z = normalize(x + u[:, :1] * e1 + u[:, 1:] * e2)
+        dz = mind2(z)
+        mz = dz.min()
+        if mz > m:
+            gain = mz - m
+            x, d2, m = z, dz, mz
+            if gain < 0.5 * pred:
+                trust *= 0.4
+            else:
+                trust = min(trust, 2 * np.abs(u).max() + 1e-14)
+        else:
+            trust *= 0.2
+    return x, score(x)
+
+
+def rotz(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+
+
+def rand_start(rng):
+    return normalize(rng.normal(size=(N, 3)))
+
+
+def sym_start(rng):
+    for _ in range(200):
+        k = int(rng.choice([2, 2, 3, 3, 4, 5, 6, 7, 8, 12]))
+        kind = int(rng.integers(4))
+        C = [rotz(2 * math.pi * i / k) for i in range(k)]
+        special = []
+        if kind == 0:                      # C_k
+            G = C
+        elif kind == 1:                    # D_k
+            F = np.diag([1.0, -1.0, -1.0])
+            G = C + [c @ F for c in C]
+            h = math.pi / k
+            special = [np.array([1.0, 0, 0]),
+                       np.array([math.cos(h), math.sin(h), 0])]
+        elif kind == 2:                    # S_2k
+            R = rotz(math.pi / k) @ np.diag([1.0, 1.0, -1.0])
+            G = C + [c @ R for c in C]
+        else:                              # C_kv
+            F = np.diag([1.0, -1.0, 1.0])
+            G = C + [c @ F for c in C]
+            for _q in range(int(rng.integers(0, 7))):
+                z = rng.uniform(-1, 1)
+                a = 0.0 if rng.random() < 0.5 else math.pi / k
+                s = math.sqrt(1 - z * z)
+                special.append(np.array([s * math.cos(a), s * math.sin(a), z]))
+        pts = []
+        if kind in (1, 2):
+            poles = 2 * int(rng.integers(2))
+        else:
+            poles = int(rng.integers(3))
+        if poles >= 1:
+            pts.append(np.array([0, 0, 1.0]))
+        if poles == 2:
+            pts.append(np.array([0, 0, -1.0]))
+        for s in special:
+            if kind == 3 or rng.random() < 0.5:
+                pts.extend(c @ s for c in C)
+        rem = N - len(pts)
+        if rem < 0 or rem % len(G):
+            continue
+        for _q in range(rem // len(G)):
+            v = rng.normal(size=3)
+            v /= np.linalg.norm(v)
+            pts.extend(q @ v for q in G)
+        x = np.array(pts)
+        return normalize(x + 1e-9 * rng.normal(size=x.shape))
+    return rand_start(rng)
+
+
+def perturb(x, rng):
+    x = x.copy()
+    t = rng.random()
+    if t < 0.3:
+        x += rng.uniform(0.03, 0.2) * rng.normal(size=x.shape)
+        return normalize(x), 16.0
+    if t < 0.75:
+        k = int(rng.integers(1, 4))
+        idx = rng.choice(N, k, replace=False)
+        for i in idx:
+            c = normalize(rng.normal(size=(300, 3)))
+            oth = np.delete(x, i, axis=0)
+            near = (c @ oth.T).max(1)
+            near[c @ x[i] > 0.9] = 2.0
+            order = np.argsort(near)
+            x[i] = c[order[int(rng.integers(0, 12))]]
+        x += 0.01 * rng.normal(size=x.shape)
+        return normalize(x), 16.0
+    if t < 0.9:
+        v = rng.normal(size=3)
+        c = v / np.linalg.norm(v)
+        mask = x @ c > rng.uniform(-0.1, 0.8)
+        a = rng.uniform(0.1, math.pi)
+        y = x[mask]
+        x[mask] = (y * math.cos(a) + np.cross(c, y) * math.sin(a)
+                   + np.outer(y @ c, c) * (1 - math.cos(a)))
+        x += 1e-3 * rng.normal(size=x.shape)
+        return normalize(x), 16.0
+    v = rng.normal(size=3)
+    c = v / np.linalg.norm(v)
+    mask = x @ c > rng.uniform(0.2, 0.7)
+    x[mask] += 0.4 * rng.normal(size=(int(mask.sum()), 3))
+    return normalize(x), 16.0
+
+
+def worker(wid, seed, t0, q):
+    rng = np.random.default_rng([seed, wid])
+    deadline = t0 + T_END
+    best = 0.0
+    seen = set()
+    hist = {}
+    nd = npol = nstart = 0
+
+    def run(x, p0):
+        nonlocal best, nd, npol
+        x, f, d = descend(np.ascontiguousarray(x), p0)
+        nd += 1
+        if not np.isfinite(d):
+            return x, 0.0
+        if d > best - 0.002:
+            key = round(f, 6)
+            if key not in seen:
+                seen.add(key)
+                z, s = polish(x, deadline)
+                npol += 1
+                h = round(s, 9)
+                hist[h] = hist.get(h, 0) + 1
+                if s > best + 1e-15:
+                    best = s
+                    q.put(("best", wid, s, z.tolist()))
+        return x, d
+
+    while time.time() < deadline:
+        nstart += 1
+        cand = None
+        cd = -1.0
+        for _ in range(12):
+            if time.time() > deadline:
+                break
+            x0 = sym_start(rng) if rng.random() < 0.5 else rand_start(rng)
+            x, d = run(x0, 4.0)
+            if d > cd:
+                cand, cd = x, d
+        if cand is None:
+            break
+        cur, cs = cand, cd
+        top = cs
+        stale = 0
+        T = 10 ** rng.uniform(-3.7, -2.5)
+        while stale < 150 and time.time() < deadline:
+            y, p0 = perturb(cur, rng)
+            y, d = run(y, p0)
+            if d > cs or rng.random() < math.exp((d - cs) / T):
+                cur, cs = y, d
+            if d > top + 1e-5:
+                top = d
+                stale = 0
+            else:
+                stale += 1
+    q.put(("done", wid, (nd, npol, nstart),
+           sorted(hist.items(), reverse=True)[:10]))
+
+
+def save(x):
+    with open("candidate.tmp", "w") as fh:
+        json.dump({"points": [[float(v) for v in p] for p in x]}, fh)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    t0 = time.time()
+    seed = abs(int(sys.argv[1])) if len(sys.argv) > 1 else 0
+    x = rand_start(np.random.default_rng(seed))
+    best = score(x)
+    save(x)
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, t0, q), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    done = 0
+    while done < 2 and time.time() < t0 + T_END + 12:
+        try:
+            m = q.get(timeout=1.0)
+        except queue.Empty:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if m[0] == "best":
+            z = np.array(m[3])
+            s = score(z)
+            if s > best:
+                best = s
+                x = z
+                save(x)
+                print(f"{time.time()-t0:7.1f}s w{m[1]} best {s:.15f} "
+                      f"diff {s-BEST:+.3e}", flush=True)
+        else:
+            done += 1
+            print(f"worker {m[1]}: descents, polishes, chains = {m[2]}")
+            for v, c in m[3]:
+                print(f"   {v:.9f} x{c}")
+            sys.stdout.flush()
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    with open("candidate.json") as fh:
+        z = np.array(json.load(fh)["points"])
+    s = score(z)
+    y = normalize(z)
+    d = np.sqrt(((y[IU] - y[JU])**2).sum(1))
+    print(f"FINAL {s:.15f} diff {s-BEST:+.3e} shape {z.shape} "
+          f"contacts(1e-9) {int((d < s + 1e-9).sum())} "
+          f"improved {s >= BEST + 1e-9} time {time.time()-t0:.1f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 896f96a95e64
+Program 1 finished. Exit status: ok. Run time: 275.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+   10.5s w1 best 0.513472084680565 diff -4.353e-13
+worker 0: descents, polishes, chains = (32566, 653, 201)
+   0.513472085 x28
+   0.513307103 x55
+   0.513303837 x2
+   0.513303657 x3
+   0.513303656 x6
+   0.513303194 x1
+   0.513301194 x55
+   0.513278068 x48
+   0.513196991 x5
+   0.513195943 x26
+worker 1: descents, polishes, chains = (31584, 710, 195)
+   0.513472085 x47
+   0.513307103 x65
+   0.513305322 x1
+   0.513303657 x2
+   0.513303656 x7
+   0.513301194 x59
+   0.513278068 x32
+   0.513278067 x1
+   0.513278066 x1
+   0.513278065 x1
+FINAL 0.513472084680565 diff -4.353e-13 shape (50, 3) contacts(1e-9) 102 improved False time 275.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 896f96a95e64
+The first run reached the best-known value within about 10 s, and both workers kept returning to it without finding anything higher. More of the same search is therefore unlikely to help, so this version puts its effort into diversity:
+
+- **Tabu on the known optimum:** chains can't settle on the best-known configuration, and they restart after hitting it three times.
+- **New starts:** some starts relax 47–53 points, then delete points or fill holes to get back to 50. Symmetric and random starts are kept.
+- **Varied smoothing:** the starting exponent now varies, so descents reach different basins.
+- **Wider polishing filter:** candidates further below the best are also polished, in case the smoothed score underrates them.
+
+I have not run this program. It stops itself at about 275 s. The most likely result is another tie with the best-known value, not an improvement.
+
+```python
+import os
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMBA_NUM_THREADS"):
+    os.environ[_k] = "1"
+import sys, time, json, math, queue
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+from scipy.optimize import linprog
+from scipy.sparse import coo_matrix
+
+N = 50
+BEST = 0.513472084681
+T_END = 275.0
+IU, JU = np.triu_indices(N, 1)
+
+
+def normalize(x):
+    return x / np.linalg.norm(x, axis=1)[:, None]
+
+
+def score(x):
+    y = normalize(x)
+    d = y[IU] - y[JU]
+    return math.sqrt((d * d).sum(1).min())
+
+
+@njit(cache=False)
+def func(x, p, g, r2):
+    n = x.shape[0]
+    m = 1e300
+    k = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            a = x[i, 0] - x[j, 0]
+            b = x[i, 1] - x[j, 1]
+            c = x[i, 2] - x[j, 2]
+            r = a * a + b * b + c * c + 1e-14
+            r2[k] = r
+            k += 1
+            if r < m:
+                m = r
+    g[:] = 0.0
+    cut = m * math.exp(min(36.0 / p, 50.0))
+    S = 0.0
+    k = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            r = r2[k]
+            k += 1
+            if r < cut:
+                w = math.exp(p * math.log(m / r))
+                S += w
+                w = -2.0 * w / r
+                for q in range(3):
+                    t = w * (x[i, q] - x[j, q])
+                    g[i, q] += t
+                    g[j, q] -= t
+    for i in range(n):
+        dot = 0.0
+        for q in range(3):
+            g[i, q] /= S
+            dot += g[i, q] * x[i, q]
+        for q in range(3):
+            g[i, q] -= dot * x[i, q]
+    return math.log(S) / p - math.log(m)
+
+
+@njit(cache=False)
+def lbfgs(x, p, maxit, tol):
+    n = x.shape[0]
+    M = 10
+    Sm = np.zeros((M, n, 3))
+    Ym = np.zeros((M, n, 3))
+    rho = np.zeros(M)
+    al = np.zeros(M)
+    g = np.zeros((n, 3))
+    gn = np.zeros((n, 3))
+    r2 = np.zeros(n * (n - 1) // 2)
+    f = func(x, p, g, r2)
+    cnt = 0
+    small = 0
+    for it in range(maxit):
+        d = -g.copy()
+        lo = max(0, cnt - M)
+        for k in range(cnt - 1, lo - 1, -1):
+            h = k % M
+            al[h] = rho[h] * np.sum(Sm[h] * d)
+            d -= al[h] * Ym[h]
+        if cnt > 0:
+            h = (cnt - 1) % M
+            d *= 1.0 / (rho[h] * np.sum(Ym[h] * Ym[h]))
+        else:
+            d *= 0.1 / p
+        for k in range(lo, cnt):
+            h = k % M
+            be = rho[h] * np.sum(Ym[h] * d)
+            d += (al[h] - be) * Sm[h]
+        gd = np.sum(g * d)
+        if gd >= 0:
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        mx = np.max(np.abs(d))
+        cap = 0.1
+        if mx > cap:
+            d *= cap / mx
+            gd *= cap / mx
+        st = 1.0
+        ok = False
+        xn = x
+        fn = f
+        for ls in range(20):
+            xn = x + st * d
+            for i in range(n):
+                l = math.sqrt(xn[i, 0]**2 + xn[i, 1]**2 + xn[i, 2]**2)
+                for q in range(3):
+                    xn[i, q] /= l
+            fn = func(xn, p, gn, r2)
+            if fn <= f + 1e-4 * st * gd:
+                ok = True
+                break
+            st *= 0.35
+        if not ok:
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        s = xn - x
+        y = gn - g
+        sy = np.sum(s * y)
+        if sy > 1e-18:
+            h = cnt % M
+            Sm[h] = s
+            Ym[h] = y
+            rho[h] = 1.0 / sy
+            cnt += 1
+        df = f - fn
+        x = xn
+        f = fn
+        g[:] = gn
+        if df < tol:
+            small += 1
+            if small >= 4:
+                break
+        else:
+            small = 0
+    return x, f
+
+
+@njit(cache=False)
+def descend(x, p0):
+    p = p0
+    f = 0.0
+    while p < 5000.0:
+        x, f = lbfgs(x, p, 120, 1e-4 / p)
+        p *= 4.0
+    x, f = lbfgs(x, 4096.0, 150, 1e-9)
+    m = 1e300
+    n = x.shape[0]
+    for i in range(n):
+        for j in range(i + 1, n):
+            r = ((x[i, 0] - x[j, 0])**2 + (x[i, 1] - x[j, 1])**2
+                 + (x[i, 2] - x[j, 2])**2)
+            if r < m:
+                m = r
+    return x, f, math.sqrt(m)
+
+
+def polish(x, deadline, trust=0.003, maxit=45):
+    x = normalize(x)
+
+    def mind2(z):
+        d = z[IU] - z[JU]
+        return (d * d).sum(1)
+
+    d2 = mind2(x)
+    m = d2.min()
+    for it in range(maxit):
+        if trust < 1e-13 or time.time() > deadline:
+            break
+        a = np.zeros((N, 3))
+        a[np.arange(N), np.argmin(np.abs(x), axis=1)] = 1.0
+        e1 = normalize(np.cross(x, a))
+        e2 = np.cross(x, e1)
+        sel = np.where(d2 < (math.sqrt(m) + 4 * trust + 1e-12)**2)[0]
+        I, J = IU[sel], JU[sel]
+        D = 2 * (x[I] - x[J])
+        K = len(sel)
+        r = np.arange(K)
+        rows = np.concatenate([r, r, r, r, r])
+        cols = np.concatenate([2 * I, 2 * I + 1, 2 * J, 2 * J + 1,
+                               np.full(K, 2 * N)])
+        vals = np.concatenate([-(D * e1[I]).sum(1), -(D * e2[I]).sum(1),
+                               (D * e1[J]).sum(1), (D * e2[J]).sum(1),
+                               np.ones(K)])
+        A = coo_matrix((vals, (rows, cols)), shape=(K, 2 * N + 1)).tocsr()
+        c = np.zeros(2 * N + 1)
+        c[-1] = -1.0
+        bounds = [(-1, 1)] * (2 * N) + [(None, 10.0)]
+        try:
+            res = linprog(c, A_ub=A, b_ub=(d2[sel] - m) / trust,
+                          bounds=bounds, method="highs")
+        except Exception:
+            break
+        if res.x is None:
+            trust *= 0.25
+            continue
+        pred = res.x[-1] * trust
+        if pred < 1e-16:
+            break
+        u = res.x[:-1].reshape(N, 2) * trust
+        z = normalize(x + u[:, :1] * e1 + u[:, 1:] * e2)
+        dz = mind2(z)
+        mz = dz.min()
+        if mz > m:
+            gain = mz - m
+            x, d2, m = z, dz, mz
+            if gain < 0.5 * pred:
+                trust *= 0.4
+            else:
+                trust = min(trust, 2 * np.abs(u).max() + 1e-14)
+        else:
+            trust *= 0.2
+    return x, score(x)
+
+
+def rotz(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+
+
+def rand_start(rng, n=N):
+    return normalize(rng.normal(size=(n, 3)))
+
+
+def sym_start(rng):
+    for _ in range(200):
+        k = int(rng.choice([2, 2, 3, 3, 4, 5, 6, 7, 8, 12]))
+        kind = int(rng.integers(4))
+        C = [rotz(2 * math.pi * i / k) for i in range(k)]
+        special = []
+        if kind == 0:                      # C_k
+            G = C
+        elif kind == 1:                    # D_k
+            F = np.diag([1.0, -1.0, -1.0])
+            G = C + [c @ F for c in C]
+            h = math.pi / k
+            special = [np.array([1.0, 0, 0]),
+                       np.array([math.cos(h), math.sin(h), 0])]
+        elif kind == 2:                    # S_2k
+            R = rotz(math.pi / k) @ np.diag([1.0, 1.0, -1.0])
+            G = C + [c @ R for c in C]
+        else:                              # C_kv
+            F = np.diag([1.0, -1.0, 1.0])
+            G = C + [c @ F for c in C]
+            for _q in range(int(rng.integers(0, 7))):
+                z = rng.uniform(-1, 1)
+                a = 0.0 if rng.random() < 0.5 else math.pi / k
+                s = math.sqrt(1 - z * z)
+                special.append(np.array([s * math.cos(a), s * math.sin(a), z]))
+        pts = []
+        if kind in (1, 2):
+            poles = 2 * int(rng.integers(2))
+        else:
+            poles = int(rng.integers(3))
+        if poles >= 1:
+            pts.append(np.array([0, 0, 1.0]))
+        if poles == 2:
+            pts.append(np.array([0, 0, -1.0]))
+        for s in special:
+            if kind == 3 or rng.random() < 0.5:
+                pts.extend(c @ s for c in C)
+        rem = N - len(pts)
+        if rem < 0 or rem % len(G):
+            continue
+        for _q in range(rem // len(G)):
+            v = rng.normal(size=3)
+            v /= np.linalg.norm(v)
+            pts.extend(q @ v for q in G)
+        x = np.array(pts)
+        return normalize(x + 1e-9 * rng.normal(size=x.shape))
+    return rand_start(rng)
+
+
+def add_in_hole(x, rng, spread):
+    c = rand_start(rng, 400)
+    order = np.argsort((c @ x.T).max(1))
+    return np.vstack([x, c[order[int(rng.integers(0, spread))]]])
+
+
+def resized_start(rng):
+    """Relax 47..53 points, then delete points or fill holes to get 50."""
+    n = N + int(rng.choice([-3, -2, -1, 1, 2, 3]))
+    x, f, d = descend(rand_start(rng, n), 4.0)
+    if not np.isfinite(x).all():
+        return rand_start(rng)
+    if n > N:
+        if rng.random() < 0.5:
+            keep = rng.choice(n, N, replace=False)
+        else:                              # delete a neighbouring cluster
+            c = x[int(rng.integers(n))]
+            keep = np.argsort(x @ c)[:N]
+        x = x[keep]
+    while len(x) < N:
+        x = add_in_hole(x, rng, 8)
+    return normalize(x + 1e-3 * rng.normal(size=x.shape))
+
+
+def perturb(x, rng):
+    x = x.copy()
+    p0 = float(rng.choice([4.0, 16.0, 16.0, 64.0]))
+    t = rng.random()
+    if t < 0.25:
+        x += rng.uniform(0.03, 0.25) * rng.normal(size=x.shape)
+        return normalize(x), p0
+    if t < 0.7:
+        k = int(rng.integers(1, 6))
+        if rng.random() < 0.5:
+            idx = rng.choice(N, k, replace=False)
+        else:
+            idx = np.argsort(-(x @ x[int(rng.integers(N))]))[:k]
+        x = np.delete(x, idx, axis=0)
+        while len(x) < N:
+            x = add_in_hole(x, rng, 15)
+        x += 0.01 * rng.normal(size=x.shape)
+        return normalize(x), p0
+    v = rng.normal(size=3)
+    c = v / np.linalg.norm(v)
+    if t < 0.9:
+        mask = x @ c > rng.uniform(-0.1, 0.8)
+        a = rng.uniform(0.1, math.pi)
+        y = x[mask]
+        x[mask] = (y * math.cos(a) + np.cross(c, y) * math.sin(a)
+                   + np.outer(y @ c, c) * (1 - math.cos(a)))
+        x += 1e-3 * rng.normal(size=x.shape)
+        return normalize(x), p0
+    mask = x @ c > rng.uniform(0.0, 0.7)
+    x[mask] += 0.4 * rng.normal(size=(int(mask.sum()), 3))
+    return normalize(x), p0
+
+
+def worker(wid, seed, t0, q):
+    rng = np.random.default_rng([seed, wid, 2])
+    deadline = t0 + T_END
+    best = 0.0
+    seen = {}
+    hist = {}
+    nd = npol = nstart = nhit = 0
+
+    def run(x, p0):
+        """Return (x, d, hit); hit means the known optimum was reached."""
+        nonlocal best, nd, npol, nhit
+        x, f, d = descend(np.ascontiguousarray(x), p0)
+        nd += 1
+        if not (np.isfinite(d) and np.isfinite(f)):
+            return x, 0.0, False
+        hit = False
+        if d > min(best, BEST) - 0.0035:
+            key = round(f, 6)
+            if key not in seen:
+                z, s = polish(x, deadline)
+                npol += 1
+                seen[key] = s
+                h = round(s, 9)
+                hist[h] = hist.get(h, 0) + 1
+                if s > best + 1e-15:
+                    best = s
+                    q.put(("best", wid, s, z.tolist()))
+            hit = abs(seen[key] - BEST) < 1e-8
+            if hit:
+                nhit += 1
+        return x, d, hit
+
+    while time.time() < deadline:
+        nstart += 1
+        cur = None
+        cs = -1.0
+        # worker 0 favours symmetric starts, worker 1 resized ones
+        ps = 0.6 if wid == 0 else 0.2
+        for _ in range(12):
+            if time.time() > deadline:
+                break
+            r = rng.random()
+            if r < ps:
+                x0 = sym_start(rng)
+            elif r < 0.85:
+                x0 = resized_start(rng)
+            else:
+                x0 = rand_start(rng)
+            x, d, hit = run(x0, float(rng.choice([1.0, 4.0, 16.0, 64.0])))
+            if d > cs and not hit:
+                cur, cs = x, d
+        if cur is None or cs <= 0:
+            continue
+        top = cs
+        stale = 0
+        hits = 0
+        T = 10 ** rng.uniform(-3.5, -2.3)
+        while stale < 100 and hits < 3 and time.time() < deadline:
+            y, p0 = perturb(cur, rng)
+            y, d, hit = run(y, p0)
+            if hit:                        # tabu: never move onto it
+                hits += 1
+                stale += 1
+                continue
+            if d > 0 and (d > cs or rng.random() < math.exp((d - cs) / T)):
+                cur, cs = y, d
+            if d > top + 1e-5:
+                top = d
+                stale = 0
+            else:
+                stale += 1
+    q.put(("done", wid, (nd, npol, nstart, nhit),
+           sorted(hist.items(), reverse=True)[:12]))
+
+
+def save(x):
+    with open("candidate.tmp", "w") as fh:
+        json.dump({"points": [[float(v) for v in p] for p in x]}, fh)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    t0 = time.time()
+    seed = abs(int(sys.argv[1])) if len(sys.argv) > 1 else 0
+    x = rand_start(np.random.default_rng(seed))
+    best = score(x)
+    save(x)
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, t0, q), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    done = 0
+    while done < 2 and time.time() < t0 + T_END + 12:
+        try:
+            m = q.get(timeout=1.0)
+        except queue.Empty:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if m[0] == "best":
+            z = np.array(m[3])
+            s = score(z)
+            if s > best:
+                best = s
+                x = z
+                save(x)
+                print(f"{time.time()-t0:7.1f}s w{m[1]} best {s:.15f} "
+                      f"diff {s-BEST:+.3e}", flush=True)
+        else:
+            done += 1
+            print(f"worker {m[1]}: descents, polishes, chains, "
+                  f"known-optimum hits = {m[2]}")
+            for v, c in m[3]:
+                print(f"   {v:.9f} x{c}")
+            sys.stdout.flush()
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    with open("candidate.json") as fh:
+        z = np.array(json.load(fh)["points"])
+    s = score(z)
+    y = normalize(z)
+    d = np.sqrt(((y[IU] - y[JU])**2).sum(1))
+    print(f"FINAL {s:.15f} diff {s-BEST:+.3e} shape {z.shape} "
+          f"contacts(1e-9) {int((d < s + 1e-9).sum())} "
+          f"improved {s >= BEST + 1e-9} time {time.time()-t0:.1f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 896f96a95e64
+Program 2 finished. Exit status: ok. Run time: 275.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+    8.4s w0 best 0.511935486276388 diff -1.537e-03
+    8.6s w0 best 0.513278067713650 diff -1.940e-04
+    8.7s w0 best 0.513472084680565 diff -4.353e-13
+worker 1: descents, polishes, chains, known-optimum hits = (14872, 1444, 395, 2189)
+   0.513472085 x34
+   0.513307103 x144
+   0.513307102 x2
+   0.513307047 x1
+   0.513306812 x1
+   0.513306768 x1
+   0.513306454 x1
+   0.513306252 x1
+   0.513306110 x1
+   0.513305774 x1
+   0.513305698 x1
+   0.513305688 x1
+worker 0: descents, polishes, chains, known-optimum hits = (16645, 1501, 436, 2176)
+   0.513472085 x59
+   0.513472015 x1
+   0.513307103 x157
+   0.513307102 x2
+   0.513307100 x1
+   0.513307091 x1
+   0.513307028 x1
+   0.513306921 x1
+   0.513306138 x1
+   0.513306002 x1
+   0.513305863 x1
+   0.513305657 x1
+FINAL 0.513472084680565 diff -4.353e-13 shape (50, 3) contacts(1e-9) 102 improved False time 275.0
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 896f96a95e64
