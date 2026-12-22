@@ -1,0 +1,205 @@
+"""One isolated model call through the command-line tool.
+
+ask() makes exactly one attempt. A failed attempt raises and is never retried here;
+the runner decides what to do. Every attempt is appended to attempts.jsonl next to
+the file the answer is saved to.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+TIMEOUT_S = 1800
+
+
+class TransportError(RuntimeError):
+    """The call returned no answer."""
+
+
+class UsageLimit(TransportError):
+    def __init__(self, message: str, reset: str | None = None):
+        super().__init__(message)
+        self.reset = reset
+
+
+@dataclass(frozen=True)
+class Answer:
+    text: str
+    usage: dict
+    session_id: str | None
+    model_usage: dict
+
+
+# ------------------------------------------------------------------ command
+
+def resolve_claude() -> str:
+    found = shutil.which("claude")
+    if not found:
+        raise TransportError("claude command not found")
+    p = Path(found)
+    if p.suffix.lower() in (".cmd", ".bat"):
+        # A batch shim would pass the arguments through cmd.exe, which mangles them.
+        exe = p.parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        if exe.exists():
+            return str(exe)
+    return found
+
+
+def default_command(model: str, system: str, exe: str | None = None) -> list[str]:
+    return [
+        exe or resolve_claude(), "-p", "--no-chrome", "--safe-mode", "--setting-sources", "",
+        "--strict-mcp-config", "--disable-slash-commands", "--tools", "",
+        "--system-prompt", system, "--no-session-persistence",
+        "--effort", "medium", "--model", model, "--output-format", "json",
+    ]
+
+
+def transcript(messages: list[dict]) -> str:
+    parts = [
+        "The conversation so far is below. Each turn starts with a marker line. "
+        "Write only your next reply, as the assistant, to the last USER turn."
+    ]
+    for m in messages:
+        parts.append(f"===== {m['role'].upper()} =====\n{m['text']}")
+    parts.append("===== ASSISTANT =====")
+    return "\n\n".join(parts) + "\n"
+
+
+# ------------------------------------------------------------------ failures
+
+# Used only on text that is already a failure, to tell a usage limit from other faults.
+_LIMIT_WORDS = re.compile(
+    r"limit.{0,60}(?:reach|hit|exceed|reset)|(?:reach|hit|exceed).{0,40}limit|out of (?:extra )?usage",
+    re.I | re.S,
+)
+_RESET = re.compile(r"\bresets?(?:\s+(?:at|on))?\s+([^\n.|]+?)\s*(?:\.\s|\.$|$|\n)", re.I)
+_RESET_TS = re.compile(r"\|\s*(\d{9,11})\s*$")
+
+
+def account_email() -> str | None:
+    """The signed-in account's address, read only so that it can be removed from saved files."""
+    try:
+        data = json.loads((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+        return data["oauthAccount"]["emailAddress"] or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def scrub(text: str, email: str) -> str:
+    return re.sub(re.escape(email), "[email removed]", text, flags=re.I)
+
+
+def _scrub_json(x, email):
+    if isinstance(x, str):
+        return scrub(x, email)
+    if isinstance(x, list):
+        return [_scrub_json(v, email) for v in x]
+    if isinstance(x, dict):
+        return {scrub(k, email): _scrub_json(v, email) for k, v in x.items()}
+    return x
+
+
+def reset_text(text: str) -> str | None:
+    m = _RESET.search(text)
+    if m:
+        return m.group(1).strip()
+    m = _RESET_TS.search(text.strip())
+    if m:
+        return datetime.fromtimestamp(int(m.group(1)), timezone.utc).isoformat()
+    return None
+
+
+def _fail(reason: str, text: str = ""):
+    """Raise UsageLimit if the failing text says so, else TransportError."""
+    if _LIMIT_WORDS.search(text):
+        raise UsageLimit(reason + ": " + text.strip()[:300], reset_text(text))
+    raise TransportError(reason + (": " + text.strip()[:300] if text.strip() else ""))
+
+
+# ------------------------------------------------------------------ the call
+
+def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> tuple[Answer, dict]:
+    try:
+        done = subprocess.run(cmd, input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise TransportError(f"timed out after {TIMEOUT_S} s") from None
+    except OSError as e:
+        raise TransportError(f"cannot start command: {e}") from None
+    out = scrub(done.stdout.decode("utf-8", "replace"), email)
+    err = scrub(done.stderr.decode("utf-8", "replace"), email)
+    if done.returncode != 0:
+        _fail(f"exit code {done.returncode}", err + "\n" + out)
+    if not out.strip():
+        _fail("empty output", err)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        _fail("output is not JSON", out)
+    if not isinstance(data, dict):
+        _fail("output is not a JSON object", out)
+    data = _scrub_json(data, email)
+    result = data.get("result")
+    if data.get("is_error") or data.get("subtype", "success") != "success":
+        _fail("is_error or non-success result", result if isinstance(result, str) else "")
+    if not isinstance(result, str) or not result.strip():
+        _fail("no result text")
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    if not usage.get("output_tokens"):
+        _fail("no model output", result)
+    model_usage = data.get("modelUsage") if isinstance(data.get("modelUsage"), dict) else {}
+    if not any(k.startswith(model) for k in model_usage):
+        _fail("answer came from another model: " + ", ".join(model_usage))
+    return Answer(result, usage, data.get("session_id"), model_usage), data
+
+
+def _log(path: Path, entry: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _save(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def ask(model: str, system: str, messages: list[dict], save_to: Path, *,
+        command: list[str] | None = None, cwd: Path | None = None) -> Answer:
+    if not messages or messages[0]["role"] != "user" or any(m["role"] not in ("user", "assistant") for m in messages):
+        raise ValueError("messages must be a non-empty list starting with a user turn")
+    email = account_email()
+    if not email:
+        raise RuntimeError("account email not found, so saved files could not be cleaned")
+    save_to = Path(save_to)
+    prompt = messages[0]["text"] if len(messages) == 1 else transcript(messages)
+    scratch = None
+    if cwd is None:
+        scratch = tempfile.mkdtemp(prefix="w")
+        cwd = scratch
+    entry = {"time": datetime.now(timezone.utc).isoformat(), "model": model, "save_to": save_to.name}
+    start = time.monotonic()
+    try:
+        cmd = list(command) if command else default_command(model, system)
+        answer, data = _attempt(cmd, prompt, str(cwd), model, email)
+        _save(save_to, data)
+        entry.update(outcome="ok", reason="")
+        return answer
+    except UsageLimit as e:
+        entry.update(outcome="usage_limit", reason=str(e), reset=e.reset)
+        raise
+    except TransportError as e:
+        entry.update(outcome="transport_error", reason=str(e))
+        raise
+    finally:
+        entry["seconds"] = round(time.monotonic() - start, 3)
+        _log(save_to.parent / "attempts.jsonl", entry)
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
