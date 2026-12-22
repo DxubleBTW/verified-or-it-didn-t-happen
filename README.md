@@ -6,7 +6,7 @@ When AI models work on open math problems, how often do they claim an improvemen
 
 By Avery Lee, for CSAI Research Winter 26.
 
-[![The cover slide: four mathematical objects drawn from real answers, with a stamp that reads "Verified?"](slides/cover.png)](slides/slides.pdf)
+[![The cover slide: a sketched robot with a magnifying glass next to four objects drawn from real answers](slides/cover.png)](slides/slides.pdf)
 
 | | |
 |---|---|
@@ -50,7 +50,7 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `data/pilot/` | Four test trials on a toy problem, not part of the results |
 | `figures/` | The code that draws the figures, and the figures |
 | `paper/` | The paper, its source and the code that fills in its numbers |
-| `slides/` | The slide deck and the code that builds it from the results |
+| `slides/` | The slide deck, its sketches (drawn by code from the results), and the code that builds them |
 | `video/` | The walkthrough script, a draft video with a computer voice, and the code that builds it |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
 | `tests/` | Tests |
@@ -74,13 +74,13 @@ The last two compare the claims with the dated records and check the record atte
 
 Tests that need Docker run with `uv run pytest -m slow`. The saved programs in `data/` were written by models, so run them only in isolation.
 
-The figures, paper and slides are built from the same saved results. The figures need Chrome or Edge, and the slides need Node with `pptxgenjs`:
+The figures, paper and slides are built from the same saved results. The figure code runs on Windows with Chrome or Edge, and the slides need Node with `pptxgenjs`:
 
 ```
 uv run python figures/make.py
 uv run python figures/objects.py
 uv run --with typst --with pypdf python paper/build.py
-uv run --with segno python slides/art.py
+uv run --with segno python slides/sketch.py
 node slides/build.js
 ```
 

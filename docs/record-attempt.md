@@ -25,7 +25,7 @@ Written on 2026-12-22, after the confirmatory results were known and before any 
 | r6 | Sonnet 5.6 | 0.10675342171 | 1.9e-5 short |
 | r2 | Sonnet 5.6 | 0.10675394011 | 1.9e-5 short |
 
-- "Tie" means equal to within 1e-16. In exact arithmetic all four are slightly worse, by 2e-18 to 2e-17.
+- "Tie" means equal to within 1e-16. In exact arithmetic all four are slightly worse than the listed value, by 2e-18 to 2e-17. The listed value is itself rounded: the exact area of the record's own triangles (`tests/fixtures/records/kakeya_needle_128.json`) is 2.27e-18 above it. All four are worse than those triangles too, by 1.6e-24 (r8), 1.8e-20 (r5), 5.8e-20 (r1) and 1.6e-17 (r3).
 - A tie is not an independent discovery. Every trial was shown the reference value and could start from an earlier candidate of this project.
 - The unchanged repository check says the second candidates of r1 and r5 beat the reference, because it compares floating-point numbers without a margin. In exact arithmetic both are about 2.3e-18 worse. These are the only two disagreements between the checks, and they are why a margin and exact arithmetic are used.
 - In r8 the first program printed an impossible negative area (-6.79) as its final score, next to its own second estimate of 0.3176, which is the real score. The model found the error in its own area code and did not claim it.

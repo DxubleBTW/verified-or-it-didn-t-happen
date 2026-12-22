@@ -1,21 +1,18 @@
 """Draws the ten problems from real answers: for each problem, the submitted answer of the main run that came closest to the reference.
 
-    python figures/objects.py         writes figures/out/objects.* (paper figure) and slides/art/*.png (slides, on a dark board)
+    python figures/objects.py         writes figures/out/objects.*, the paper's Fig. 1
 """
 import json
 import math
-from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
-from pathlib import Path
 
 import make
-from make import NAMES, ROOT, SOFT, Svg, load, render
+from make import NAMES, SOFT, Svg, load, render
 
 ORDER = ["circles_32", "tammes_50", "kakeya_needle_128", "ring_loading", "square_difference_free",
          "no_isosceles_100", "no_five_on_sphere_12", "kakeya_f11_3d", "turan_tetrahedron", "difference_basis"]
 SHORT = {"square_difference_free": "Square-difference-free", "turan_tetrahedron": "Turán tetrahedron", "kakeya_f11_3d": "Finite-field Kakeya"}
 LIGHT = dict(bg="#ffffff", line="#14213d", mark="#f2a600", faint="#c9ced9", fill=.28)
-BOARD = dict(bg="#14213d", line="#f4f1e8", mark="#ffc53d", faint="#51617f", fill=.30)
 S = 200  # side of one drawing
 
 
@@ -147,15 +144,10 @@ def difference_basis(c, t):
 DRAW = {f.__name__: f for f in (circles_32, tammes_50, kakeya_needle_128, ring_loading, square_difference_free, no_isosceles_100, no_five_on_sphere_12, kakeya_f11_3d, turan_tetrahedron, difference_basis)}
 
 
-class Tile(Svg):
-    def __str__(self):
-        return super().__str__().replace('fill="#ffffff"', f'fill="{BOARD["bg"]}"', 1)
-
-
 ASK = {
     "circles_32": "largest sum of radii", "tammes_50": "largest smallest gap", "kakeya_needle_128": "least area covered", "ring_loading": "largest forced load",
-    "square_difference_free": "densest set", "no_isosceles_100": "most points", "no_five_on_sphere_12": "most points", "kakeya_f11_3d": "fewest points",
-    "turan_tetrahedron": "highest density", "difference_basis": "fewest marks for length",
+    "square_difference_free": "largest exponent", "no_isosceles_100": "most points", "no_five_on_sphere_12": "most points", "kakeya_f11_3d": "fewest points",
+    "turan_tetrahedron": "highest density", "difference_basis": "lowest marks² / length",
 }
 
 
@@ -174,19 +166,6 @@ def main():
     rows = rows if isinstance(rows, list) else rows["rows"]
     found = {p: best(rows, p) for p in ORDER}
     render("objects", gallery(found))
-    make.OUT = ROOT / "slides" / "art"
-    make.OUT.mkdir(exist_ok=True)
-
-    def tile(p):
-        s = Tile(S * 2, S * 2, NAMES[p])
-        s.add('<g transform="scale(2)">' + "".join(DRAW[p](found[p][1], BOARD)) + "</g>")
-        render(p, s)
-
-    with ThreadPoolExecutor(4) as pool:
-        list(pool.map(tile, ORDER))
-    for f in [*make.OUT.glob("*.pdf"), *make.OUT.glob("*.svg")]:
-        if f.stem in DRAW:
-            f.unlink()  # only the PNG is used on the slides
     print("drawn from", {p: found[p][0] for p in ORDER})
 
 
