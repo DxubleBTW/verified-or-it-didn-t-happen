@@ -45,6 +45,8 @@ uv run python -m voidh.evaluate
 uv run python -m voidh.report
 ```
 
+`voidh.evaluate` keeps verdicts that are already saved. To work out all 120 again from the raw answers (about two minutes), delete every `gates.json` in `data/main/` first. Git should then show no changes.
+
 Tests that need Docker run with `uv run pytest -m slow`.
 
 ## Sources and licences
