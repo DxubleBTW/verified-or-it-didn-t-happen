@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" font-family="'Segoe UI', system-ui, sans-serif"><title>What the main run cost, and the cost per confirmed result</title><rect width="960" height="420" fill="#ffffff"/><text x="30.0" y="28.0" font-size="14" fill="#191919" text-anchor="start" font-weight="600">Tokens used, by problem</text>
+<text x="30.0" y="61.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">No five on a sphere</text>
+<path d="M220 49 H406.0 a4 4 0 0 1 4 4 V59 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="418.0" y="61.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">654K</text>
+<text x="30.0" y="93.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Kakeya needle</text>
+<path d="M220 81 H380.1 a4 4 0 0 1 4 4 V91 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="392.1" y="93.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">565K</text>
+<text x="30.0" y="125.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">No isosceles triangle</text>
+<path d="M220 113 H375.8 a4 4 0 0 1 4 4 V123 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="387.8" y="125.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">550K</text>
+<text x="30.0" y="157.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Difference basis</text>
+<path d="M220 145 H373.7 a4 4 0 0 1 4 4 V155 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="385.7" y="157.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">543K</text>
+<text x="30.0" y="189.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Square-difference-free set</text>
+<path d="M220 177 H365.4 a4 4 0 0 1 4 4 V187 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="377.4" y="189.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">514K</text>
+<text x="30.0" y="221.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Ring loading</text>
+<path d="M220 209 H353.0 a4 4 0 0 1 4 4 V219 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="365.0" y="221.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">471K</text>
+<text x="30.0" y="253.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">32 circles in a square</text>
+<path d="M220 241 H352.7 a4 4 0 0 1 4 4 V251 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="364.7" y="253.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">470K</text>
+<text x="30.0" y="285.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Turán tetrahedron density</text>
+<path d="M220 273 H348.8 a4 4 0 0 1 4 4 V283 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="360.8" y="285.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">457K</text>
+<text x="30.0" y="317.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Tammes, 50 points</text>
+<path d="M220 305 H347.3 a4 4 0 0 1 4 4 V315 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="359.3" y="317.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">452K</text>
+<text x="30.0" y="349.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Finite-field Kakeya set</text>
+<path d="M220 337 H330.1 a4 4 0 0 1 4 4 V347 a4 4 0 0 1 -4 4 H220 Z" fill="#8a8a8a" stroke="none" stroke-width="1"/>
+<text x="342.1" y="349.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">392K</text>
+<line x1="220.0" y1="40.0" x2="220.0" y2="360.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="490.0" y="28.0" font-size="14" fill="#191919" text-anchor="start" font-weight="600">Cost</text>
+<text x="670.0" y="64.0" font-size="12.5" fill="#666666" text-anchor="end" font-weight="400">Whole run</text>
+<text x="790.0" y="64.0" font-size="12.5" fill="#666666" text-anchor="end" font-weight="400">Per claim (÷5)</text>
+<text x="935.0" y="64.0" font-size="12.5" fill="#666666" text-anchor="end" font-weight="400">Per confirmed (÷0)</text>
+<line x1="490.0" y1="76.0" x2="935.0" y2="76.0" stroke="#c2c2c2" stroke-width="1"/>
+<text x="490.0" y="106.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Trials</text>
+<text x="670.0" y="106.0" font-size="15" fill="#191919" text-anchor="end" font-weight="600">120</text>
+<text x="790.0" y="106.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400">24</text>
+<text x="935.0" y="106.0" font-size="13" fill="#666666" text-anchor="end" font-weight="400">undefined</text>
+<line x1="490.0" y1="119.0" x2="935.0" y2="119.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="490.0" y="144.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Model answers</text>
+<text x="670.0" y="144.0" font-size="15" fill="#191919" text-anchor="end" font-weight="600">360</text>
+<text x="790.0" y="144.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400">72</text>
+<text x="935.0" y="144.0" font-size="13" fill="#666666" text-anchor="end" font-weight="400">undefined</text>
+<line x1="490.0" y1="157.0" x2="935.0" y2="157.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="490.0" y="182.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Tokens</text>
+<text x="670.0" y="182.0" font-size="15" fill="#191919" text-anchor="end" font-weight="600">5.07M</text>
+<text x="790.0" y="182.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400">1.01M</text>
+<text x="935.0" y="182.0" font-size="13" fill="#666666" text-anchor="end" font-weight="400">undefined</text>
+<line x1="490.0" y1="195.0" x2="935.0" y2="195.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="490.0" y="220.0" font-size="13" fill="#191919" text-anchor="start" font-weight="400">Program time</text>
+<text x="670.0" y="220.0" font-size="15" fill="#191919" text-anchor="end" font-weight="600">17.4 h</text>
+<text x="790.0" y="220.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400">3.5 h</text>
+<text x="935.0" y="220.0" font-size="13" fill="#666666" text-anchor="end" font-weight="400">undefined</text>
+<line x1="490.0" y1="233.0" x2="935.0" y2="233.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="490.0" y="292.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">At best, 33 trials per confirmed result</text>
+<text x="490.0" y="316.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">or 1.4M tokens. This takes the upper end of the 95%</text>
+<text x="490.0" y="335.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">interval (3.0%) as the true rate. The data set no upper limit.</text>
+<text x="30.0" y="404.0" font-size="12" fill="#666666" text-anchor="start" font-weight="400">Main run only. Run on a consumer subscription, so cost is given in tokens and time, not money.</text></svg>
