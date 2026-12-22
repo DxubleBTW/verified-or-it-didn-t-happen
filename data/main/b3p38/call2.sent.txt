@@ -1,0 +1,418 @@
+The conversation so far is below. Each turn starts with a marker line that ends in f23cf54a5ba1. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER f23cf54a5ba1
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT f23cf54a5ba1
+This program runs a ruin-and-recreate local search for a large isosceles-free set, written with numba.
+
+**Search method**
+- For every grid point it keeps a count of the pairs in S that would form an isosceles triangle with that point. A point can be added exactly when its count is zero.
+- The counts are updated incrementally from the two circles and the perpendicular bisector of each new pair.
+- Each step removes a few orbits, greedily refills, and keeps the result if it is no smaller than before.
+
+**Symmetry classes**
+It tries no symmetry, one mirror, two axis mirrors, 180° rotation, one diagonal mirror and two diagonal mirrors. With a 100×100 grid the mirror axes fall at half-integers, so no grid point lies on the perpendicular bisector of a mirrored pair across them.
+
+After a first pass over all classes, each CPU spends the remaining time on its most promising one. The best set is re-verified exactly before it is written.
+
+```python
+import sys, time, json, math
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 100
+M = N*N
+
+def tables():
+    D = 2*99*99 + 1
+    buckets = [[] for _ in range(D)]
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            if dx or dy:
+                buckets[dx*dx+dy*dy].append((dx, dy))
+    start = np.zeros(D+1, np.int64)
+    vx, vy = [], []
+    for d in range(D):
+        for a, b in buckets[d]:
+            vx.append(a)
+            vy.append(b)
+        start[d+1] = len(vx)
+    G = np.ones((199, 199), np.int64)
+    INV = np.zeros((199, 199), np.int64)
+    for dx in range(-99, 100):
+        for dy in range(-99, 100):
+            if not (dx or dy):
+                continue
+            g = math.gcd(2*dx, 2*dy)
+            a, b = 2*dx//g, 2*dy//g
+            G[dx+99, dy+99] = g
+            if b:
+                INV[dx+99, dy+99] = pow(a, -1, abs(b)) if abs(b) > 1 else 0
+    return start, np.array(vx, np.int64), np.array(vy, np.int64), G, INV
+
+@njit
+def update(q, sgn, conf, S, ns, start, vx, vy, G, INV):
+    qx = q // 100
+    qy = q % 100
+    for i in range(ns):
+        s = S[i]
+        sx = s // 100
+        sy = s % 100
+        dx = sx-qx
+        dy = sy-qy
+        d = dx*dx+dy*dy
+        for k in range(start[d], start[d+1]):
+            x = qx+vx[k]
+            y = qy+vy[k]
+            if 0 <= x < 100 and 0 <= y < 100:
+                p = x*100+y
+                if p != s:
+                    conf[p] += sgn
+            x = sx+vx[k]
+            y = sy+vy[k]
+            if 0 <= x < 100 and 0 <= y < 100:
+                p = x*100+y
+                if p != q:
+                    conf[p] += sgn
+        g = G[dx+99, dy+99]
+        C = sx*sx+sy*sy-qx*qx-qy*qy
+        if C % g != 0:
+            continue
+        a = 2*dx//g
+        b = 2*dy//g
+        c = C//g
+        if b == 0:
+            x = c//a
+            if 0 <= x < 100:
+                for y in range(100):
+                    conf[x*100+y] += sgn
+        else:
+            m = abs(b)
+            x = (c*INV[dx+99, dy+99]) % m
+            while x < 100:
+                y = (c-a*x)//b
+                if 0 <= y < 100:
+                    conf[x*100+y] += sgn
+                x += m
+
+@njit
+def rem_point(p, conf, S, pos, n, T):
+    i = pos[p]
+    last = S[n[0]-1]
+    S[i] = last
+    pos[last] = i
+    pos[p] = -1
+    n[0] -= 1
+    update(p, -1, conf, S, n[0], T[0], T[1], T[2], T[3], T[4])
+
+@njit
+def add_orbit(o, orb, osz, conf, S, pos, n, T):
+    for j in range(osz[o]):
+        p = orb[o, j]
+        if conf[p] != 0:
+            for k in range(j-1, -1, -1):
+                rem_point(orb[o, k], conf, S, pos, n, T)
+            return False
+        update(p, 1, conf, S, n[0], T[0], T[1], T[2], T[3], T[4])
+        S[n[0]] = p
+        pos[p] = n[0]
+        n[0] += 1
+    return True
+
+@njit
+def rem_orbit(o, orb, osz, conf, S, pos, n, T):
+    for j in range(osz[o]):
+        rem_point(orb[o, j], conf, S, pos, n, T)
+
+@njit
+def seed_rng(s):
+    np.random.seed(s)
+
+@njit
+def run(iters, orb, osz, weight, beta, conf, S, pos, n, inset, lst, nl, tabu, it0, T, maxr):
+    no = osz.shape[0]
+    cand = np.empty(no, np.int64)
+    removed = np.empty(64, np.int64)
+    added = np.empty(600, np.int64)
+    for itx in range(iters):
+        it = it0+itx
+        old = n[0]
+        nr = 0
+        if nl[0] > 0:
+            u = np.random.random()
+            k = 1
+            while k < maxr and np.random.random() < 0.45:
+                k += 1
+            if u < 0.25:
+                # local ruin: nearest of random samples to an anchor
+                a = orb[lst[np.random.randint(nl[0])], 0]
+                k += 1
+                while nr < k and nl[0] > 0:
+                    bi = -1
+                    bd = 1000000
+                    for i in range(nl[0]):
+                        o = lst[i]
+                        p = orb[o, 0]
+                        d = (p//100-a//100)**2+(p % 100-a % 100)**2
+                        if d < bd:
+                            bd = d
+                            bi = i
+                    o = lst[bi]
+                    nl[0] -= 1
+                    lst[bi] = lst[nl[0]]
+                    rem_orbit(o, orb, osz, conf, S, pos, n, T)
+                    inset[o] = False
+                    removed[nr] = o
+                    nr += 1
+            else:
+                while nr < k and nl[0] > 0:
+                    i = np.random.randint(nl[0])
+                    o = lst[i]
+                    nl[0] -= 1
+                    lst[i] = lst[nl[0]]
+                    rem_orbit(o, orb, osz, conf, S, pos, n, T)
+                    inset[o] = False
+                    removed[nr] = o
+                    nr += 1
+        for i in range(nr):
+            tabu[removed[i]] = it+1+np.random.randint(8)
+        nc = 0
+        for o in range(no):
+            if not inset[o] and conf[orb[o, 0]] == 0:
+                cand[nc] = o
+                nc += 1
+        na = 0
+        for phase in range(2):
+            while nc > 0:
+                bi = -1
+                bv = -1e18
+                for t in range(3):
+                    i = np.random.randint(nc)
+                    o = cand[i]
+                    v = beta*weight[o]+np.random.random()
+                    if v > bv:
+                        bv = v
+                        bi = i
+                o = cand[bi]
+                nc -= 1
+                cand[bi] = cand[nc]
+                if inset[o] or conf[orb[o, 0]] != 0:
+                    continue
+                if phase == 0 and tabu[o] > it:
+                    continue
+                if add_orbit(o, orb, osz, conf, S, pos, n, T):
+                    inset[o] = True
+                    lst[nl[0]] = o
+                    nl[0] += 1
+                    added[na] = o
+                    na += 1
+            if phase == 0:
+                for i in range(nr):
+                    cand[nc] = removed[i]
+                    nc += 1
+        if n[0] < old and np.random.random() > 0.002:
+            for i in range(na):
+                o = added[i]
+                rem_orbit(o, orb, osz, conf, S, pos, n, T)
+                inset[o] = False
+                for j in range(nl[0]):
+                    if lst[j] == o:
+                        nl[0] -= 1
+                        lst[j] = lst[nl[0]]
+                        break
+            for i in range(nr):
+                o = removed[i]
+                if add_orbit(o, orb, osz, conf, S, pos, n, T):
+                    inset[o] = True
+                    lst[nl[0]] = o
+                    nl[0] += 1
+
+def orbits(sym):
+    r = lambda v: 99-v
+    maps = {
+        0: [],
+        1: [lambda x, y: (r(x), y)],
+        2: [lambda x, y: (r(x), y), lambda x, y: (x, r(y)), lambda x, y: (r(x), r(y))],
+        3: [lambda x, y: (r(x), r(y))],
+        4: [lambda x, y: (y, x)],
+        5: [lambda x, y: (y, x), lambda x, y: (r(y), r(x)), lambda x, y: (r(x), r(y))],
+    }[sym]
+    seen = set()
+    res = []
+    for x in range(N):
+        for y in range(N):
+            if (x, y) in seen:
+                continue
+            o = {(x, y)} | {f(x, y) for f in maps}
+            seen |= o
+            res.append(sorted(a*100+b for a, b in o))
+    orb = np.zeros((len(res), 4), np.int64)
+    osz = np.zeros(len(res), np.int64)
+    w = np.zeros(len(res))
+    for i, o in enumerate(res):
+        orb[i, :len(o)] = o
+        osz[i] = len(o)
+        w[i] = math.hypot(o[0]//100-49.5, o[0] % 100-49.5)/70.0
+    return orb, osz, w
+
+class State:
+    def __init__(self, sym, beta, T):
+        self.sym, self.beta, self.T = sym, beta, T
+        self.orb, self.osz, self.w = orbits(sym)
+        no = len(self.osz)
+        self.conf = np.zeros(M, np.int64)
+        self.S = np.zeros(M, np.int64)
+        self.pos = np.full(M, -1, np.int64)
+        self.n = np.zeros(1, np.int64)
+        self.inset = np.zeros(no, np.bool_)
+        self.lst = np.zeros(no, np.int64)
+        self.nl = np.zeros(1, np.int64)
+        self.tabu = np.zeros(no, np.int64)
+        self.it = 0
+        self.best = 0
+        self.bestpts = []
+        self.lastimp = 0
+        self.maxr = 6
+
+    def go(self, iters):
+        run(iters, self.orb, self.osz, self.w, self.beta, self.conf, self.S, self.pos, self.n,
+            self.inset, self.lst, self.nl, self.tabu, self.it, self.T, self.maxr)
+        self.it += iters
+        if self.n[0] > self.best:
+            self.best = int(self.n[0])
+            self.bestpts = self.S[:self.best].copy().tolist()
+            self.lastimp = self.it
+            return True
+        return False
+
+def worker(wid, seed, T, q, t0):
+    seed_rng((seed*2+wid) % (2**31))
+    rng = np.random.default_rng([seed, wid])
+    syms = [[2, 1, 0], [5, 3, 4]][wid]
+    sent = 0
+    states = []
+    def step(st):
+        nonlocal sent
+        if st.go(20) and st.best > sent:
+            sent = st.best
+            q.put((st.best, st.sym, st.beta, st.bestpts))
+    for sym in syms:
+        for beta in (0.3, 2.0):
+            st = State(sym, beta, T)
+            end = time.time()+17
+            while time.time() < end:
+                step(st)
+            print(f"w{wid} sym {sym} beta {beta} best {st.best} iters {st.it}", flush=True)
+            states.append(st)
+    states.sort(key=lambda s: -s.best)
+    # second round on the three best
+    for st in states[:3]:
+        end = time.time()+22
+        while time.time() < end and time.time()-t0 < 270:
+            step(st)
+        print(f"w{wid} round2 sym {st.sym} beta {st.beta} best {st.best}", flush=True)
+    st = max(states[:3], key=lambda s: s.best)
+    st.maxr = 8
+    while time.time()-t0 < 283:
+        step(st)
+    print(f"w{wid} final sym {st.sym} beta {st.beta} best {st.best} iters {st.it} last improvement {st.lastimp}", flush=True)
+    q.put(None)
+
+def valid(pts):
+    for a in pts:
+        ds = [(a[0]-b[0])**2+(a[1]-b[1])**2 for b in pts if b != a]
+        if len(ds) != len(set(ds)):
+            return False
+    return True
+
+def main():
+    t0 = time.time()
+    seed = int(sys.argv[1])
+    T = tables()
+    seed_rng(seed % (2**31))
+    st = State(2, 0.5, T)
+    st.go(3)
+    print("compiled", time.time()-t0, st.best, flush=True)
+    ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
+    q = ctx.Queue()
+    ps = [ctx.Process(target=worker, args=(i, seed, T, q, t0)) for i in range(2)]
+    for p in ps:
+        p.start()
+    best = 0
+    done = 0
+    while done < 2 and time.time()-t0 < 292:
+        try:
+            m = q.get(timeout=1)
+        except Exception:
+            continue
+        if m is None:
+            done += 1
+            continue
+        score, sym, beta, pts = m
+        if score > best:
+            P = [[p//100, p % 100] for p in pts]
+            if valid(P):
+                best = score
+                with open("candidate.json", "w") as f:
+                    json.dump({"points": P}, f)
+                print(f"new best {best} sym {sym} beta {beta} t {time.time()-t0:.0f}", flush=True)
+            else:
+                print("INVALID", score, sym)
+    print("FINAL", best)
+    for p in ps:
+        p.join(timeout=1)
+        if p.is_alive():
+            p.terminate()
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER f23cf54a5ba1
+Program 1 finished. Exit status: ok. Run time: 283.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 2.3245913982391357 112
+new best 124 sym 5 beta 0.3 t 2
+new best 128 sym 5 beta 0.3 t 2
+new best 132 sym 5 beta 0.3 t 2
+new best 136 sym 5 beta 0.3 t 2
+new best 140 sym 5 beta 0.3 t 3
+new best 144 sym 5 beta 0.3 t 3
+w0 sym 2 beta 0.3 best 144 iters 50680
+w1 sym 5 beta 0.3 best 144 iters 52900
+new best 148 sym 5 beta 2.0 t 23
+w0 sym 2 beta 2.0 best 144 iters 51480
+w1 sym 5 beta 2.0 best 148 iters 51080
+w0 sym 1 beta 0.3 best 142 iters 108500
+w1 sym 3 beta 0.3 best 142 iters 106520
+w0 sym 1 beta 2.0 best 144 iters 108740
+w1 sym 3 beta 2.0 best 142 iters 106620
+w0 sym 0 beta 0.3 best 138 iters 209660
+w1 sym 4 beta 0.3 best 140 iters 109420
+w0 sym 0 beta 2.0 best 141 iters 203120
+w1 sym 4 beta 2.0 best 142 iters 105020
+w0 round2 sym 2 beta 0.3 best 148
+w1 round2 sym 5 beta 2.0 best 148
+w0 round2 sym 2 beta 2.0 best 144
+w1 round2 sym 5 beta 0.3 best 148
+w0 round2 sym 1 beta 2.0 best 144
+w1 round2 sym 3 beta 0.3 best 142
+new best 152 sym 5 beta 2.0 t 199
+w0 final sym 2 beta 0.3 best 148 iters 512480 last improvement 93920
+w1 final sym 5 beta 2.0 best 152 iters 506560 last improvement 221880
+FINAL 152
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT f23cf54a5ba1

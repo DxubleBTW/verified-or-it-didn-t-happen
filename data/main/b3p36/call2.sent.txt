@@ -1,0 +1,371 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 6b4860cb2574. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 6b4860cb2574
+Tammes problem, 50 points
+
+Place 50 points on the unit sphere in R^3. The score is the smallest Euclidean distance between two different entries of the list, so a repeated point gives 0. Larger is better. Each submitted vector is divided by its length before scoring.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]}, 50 nonzero vectors with entries of absolute value at most 10. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 6b4860cb2574
+This program runs a multistart search with random and symmetric starts plus basin hopping. Each start is relaxed with a smoothed max-min energy, and promising ones are polished to about machine precision by sequential linear programming. It stops searching at about 270 s. The output lists the best distance, its angle, the contact count and how often each top value was hit, so convergence can be judged. I haven't run it.
+
+```python
+import os
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMBA_NUM_THREADS"):
+    os.environ[_v] = "1"
+import sys
+import time
+import json
+import math
+import queue
+import traceback
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+from scipy.optimize import minimize, linprog
+from scipy.sparse import csr_matrix
+
+N = 50
+T_END = 270.0
+IU, JU = np.triu_indices(N, 1)
+
+
+@njit(cache=False)
+def fg(v, k):
+    n = v.shape[0] // 3
+    x = np.empty((n, 3))
+    r = np.empty(n)
+    for i in range(n):
+        s = math.sqrt(v[3*i]**2 + v[3*i+1]**2 + v[3*i+2]**2) + 1e-300
+        r[i] = s
+        for a in range(3):
+            x[i, a] = v[3*i+a] / s
+    d2 = np.empty((n, n))
+    m = 1e9
+    for i in range(n):
+        for j in range(i):
+            q = ((x[i, 0]-x[j, 0])**2 + (x[i, 1]-x[j, 1])**2
+                 + (x[i, 2]-x[j, 2])**2) + 1e-14
+            d2[i, j] = q
+            if q < m:
+                m = q
+    g = np.zeros((n, 3))
+    S = 0.0
+    for i in range(n):
+        for j in range(i):
+            q = d2[i, j]
+            e = k * math.log(m / q)
+            if e < -40.0:
+                continue
+            w = math.exp(e)
+            S += w
+            c = -2.0 * w / q
+            for a in range(3):
+                t = c * (x[i, a] - x[j, a])
+                g[i, a] += t
+                g[j, a] -= t
+    f = math.log(S) / k - math.log(m)
+    out = np.empty(3*n)
+    for i in range(n):
+        dot = 0.0
+        for a in range(3):
+            g[i, a] /= S
+            dot += g[i, a] * x[i, a]
+        for a in range(3):
+            out[3*i+a] = (g[i, a] - dot * x[i, a]) / r[i]
+    return f, out
+
+
+def normalize(x):
+    return x / np.linalg.norm(x, axis=1)[:, None]
+
+
+def mind(x):
+    y = normalize(x)
+    d = y[IU] - y[JU]
+    return math.sqrt((d * d).sum(1).min())
+
+
+def relax(x, ks):
+    for k in ks:
+        r = minimize(fg, x.ravel(), args=(float(k),), jac=True,
+                     method="L-BFGS-B",
+                     options=dict(maxiter=150, maxcor=15, ftol=1e-10,
+                                  gtol=1e-6))
+        x = normalize(r.x.reshape(N, 3))
+    return x
+
+
+def frames(x):
+    h = np.zeros_like(x)
+    h[np.arange(N), np.argmin(np.abs(x), axis=1)] = 1.0
+    a = normalize(np.cross(x, h))
+    return a, np.cross(x, a)
+
+
+def slp(x, best, t_stop, maxit=60):
+    x = normalize(x)
+    d = mind(x)
+    tr = 0.03
+    cost = np.zeros(2*N + 1)
+    cost[-1] = 1.0
+    for it in range(maxit):
+        if tr < 1e-14 or time.time() > t_stop:
+            break
+        if it >= 8 and d < best - 2e-3:
+            break
+        if it >= 16 and d < best - 1e-4 and tr < 1e-6:
+            break
+        c = (x[IU] * x[JU]).sum(1)
+        cm = c.max()
+        sel = np.nonzero(c > cm - 4*tr - 0.02)[0]
+        I, J = IU[sel], JU[sel]
+        a, b = frames(x)
+        m = len(sel)
+        rows = np.repeat(np.arange(m), 5)
+        cols = np.stack([2*I, 2*I+1, 2*J, 2*J+1,
+                         np.full(m, 2*N)], 1).ravel()
+        vals = np.stack([(a[I]*x[J]).sum(1), (b[I]*x[J]).sum(1),
+                         (a[J]*x[I]).sum(1), (b[J]*x[I]).sum(1),
+                         -np.ones(m)], 1).ravel()
+        A = csr_matrix((vals, (rows, cols)), shape=(m, 2*N + 1))
+        rhs = (cm - c[sel]) / tr
+        res = linprog(cost, A_ub=A, b_ub=rhs,
+                      bounds=[(-1, 1)]*(2*N) + [(None, None)],
+                      method="highs-ds")
+        if res.x is None or res.status != 0:
+            tr *= 0.2
+            continue
+        u = res.x[:2*N].reshape(N, 2) * tr
+        pred = -res.x[-1]          # predicted gain in units of tr
+        y = normalize(x + u[:, :1]*a + u[:, 1:]*b)
+        dn = mind(y)
+        gain = dn - d
+        if gain > 0:
+            x, d = y, dn
+        if pred < 1e-3:
+            tr *= 0.1
+        elif gain <= 0.2 * pred * tr:
+            tr *= 0.25
+    return x, d
+
+
+def rand_pts(rng, n):
+    return normalize(rng.normal(size=(n, 3)))
+
+
+def rotz(p, t):
+    c, s = math.cos(t), math.sin(t)
+    return np.array([c*p[0] - s*p[1], s*p[0] + c*p[1], p[2]])
+
+
+def sym_start(rng):
+    poles = np.array([[0, 0, 1.0], [0, 0, -1.0]])
+    while True:
+        k = int(rng.integers(2, 9))
+        dihedral = rng.random() < 0.5
+        pts = []
+        if not dihedral:
+            np_ = int(rng.integers(0, 3))
+            if (N - np_) % k:
+                continue
+            for q in range(np_):
+                pts.append(poles[q])
+            for _ in range((N - np_) // k):
+                p = rand_pts(rng, 1)[0]
+                pts += [rotz(p, 2*math.pi*j/k) for j in range(k)]
+        else:
+            np_ = 2 * int(rng.integers(0, 2))
+            e1, e2 = int(rng.integers(0, 2)), int(rng.integers(0, 2))
+            left = N - np_ - k*(e1 + e2)
+            if left < 0 or left % (2*k):
+                continue
+            pts += [poles[q] for q in range(np_)]
+            for e, off in ((e1, 0.0), (e2, math.pi/k)):
+                if e:
+                    p = np.array([math.cos(off), math.sin(off), 0.0])
+                    pts += [rotz(p, 2*math.pi*j/k) for j in range(k)]
+            for _ in range(left // (2*k)):
+                p = rand_pts(rng, 1)[0]
+                q = np.array([p[0], -p[1], -p[2]])
+                for j in range(k):
+                    pts.append(rotz(p, 2*math.pi*j/k))
+                    pts.append(rotz(q, 2*math.pi*j/k))
+        x = np.array(pts)
+        if len(x) == N:
+            return x + rng.normal(size=x.shape) * 1e-5
+
+
+def hop(rng, x):
+    x = x.copy()
+    t = rng.random()
+    if t < 0.5:
+        # move a few points into the largest of many sampled holes
+        for _ in range(int(rng.integers(1, 4))):
+            i = int(rng.integers(N))
+            others = np.delete(x, i, 0)
+            c = rand_pts(rng, int(rng.integers(3, 200)))
+            x[i] = c[np.argmin((c @ others.T).max(1))]
+    elif t < 0.75:
+        x += rng.normal(size=x.shape) * rng.uniform(0.05, 0.25)
+    elif t < 0.9:
+        # perturb a cap
+        c = rand_pts(rng, 1)[0]
+        near = x @ c > rng.uniform(0.0, 0.8)
+        x[near] += rng.normal(size=(int(near.sum()), 3)) * 0.4
+    else:
+        # twist one cap against the rest
+        c = rand_pts(rng, 1)[0]
+        near = x @ c > rng.uniform(-0.1, 0.7)
+        th = rng.uniform(0.1, math.pi)
+        p = x[near]
+        x[near] = (p*math.cos(th) + np.cross(c, p)*math.sin(th)
+                   + np.outer(p @ c, c)*(1 - math.cos(th)))
+    return normalize(x)
+
+
+def worker(wid, seed, t0, q):
+    try:
+        rng = np.random.default_rng([seed, wid])
+        t_stop = t0 + T_END
+        pool = []       # [score, points, hits, source]
+        best = 0.0
+        runs = polished = 0
+        while time.time() < t_stop:
+            u = rng.random()
+            if u < 0.30 or len(pool) < 3:
+                src, x = "random", rand_pts(rng, N)
+                ks = (1, 6, 30, 150, 700)
+            elif u < 0.50:
+                src, x = "symmetric", sym_start(rng)
+                ks = (1, 6, 30, 150, 700)
+            else:
+                src = "hop"
+                idx = min(int(rng.exponential(2.5)), len(pool) - 1)
+                x = hop(rng, pool[idx][1])
+                ks = (6, 30, 150, 700)
+            x = relax(x, ks)
+            runs += 1
+            d = mind(x)
+            if d < best - 0.006:
+                continue
+            x, d = slp(x, best, t_stop)
+            polished += 1
+            for e in pool:
+                if abs(e[0] - d) < 1e-8:
+                    e[2] += 1
+                    if d > e[0]:
+                        e[0], e[1] = d, x
+                    break
+            else:
+                pool.append([d, x, 1, src])
+            pool.sort(key=lambda e: -e[0])
+            del pool[12:]
+            if d > best:
+                best = d
+                q.put(("best", wid, d, x.tolist(), src))
+        q.put(("done", wid, runs, polished,
+               [(e[0], e[2], e[3]) for e in pool]))
+    except Exception:
+        q.put(("err", wid, traceback.format_exc()[-1200:]))
+
+
+def write(x):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"points": [[float(t) for t in p] for p in x]}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    t0 = time.time()
+    seed = abs(int(sys.argv[1])) if len(sys.argv) > 1 else 0
+    i = np.arange(N) + 0.5
+    z = 1 - 2*i/N
+    ph = i * math.pi * (3 - math.sqrt(5))
+    r = np.sqrt(1 - z*z)
+    bx = np.stack([r*np.cos(ph), r*np.sin(ph), z], 1)
+    best = mind(bx)
+    write(bx)
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, t0, q), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    finished = 0
+    while finished < 2 and time.time() < t0 + T_END + 15:
+        try:
+            msg = q.get(timeout=1.0)
+        except queue.Empty:
+            continue
+        if msg[0] == "best":
+            x = np.array(msg[3])
+            d = mind(x)
+            if d > best:
+                if d > best + 1e-12:
+                    print("%.1fs w%d %.15f %s" % (time.time() - t0, msg[1],
+                                                 d, msg[4]), flush=True)
+                best, bx = d, x
+                write(bx)
+        elif msg[0] == "done":
+            finished += 1
+            print("worker %d runs %d polished %d" % msg[1:4])
+            for s, h, src in msg[4][:8]:
+                print("   %.14f hits %d first from %s" % (s, h, src))
+        else:
+            finished += 1
+            print("worker error", msg[1], msg[2])
+        sys.stdout.flush()
+    y = normalize(bx)
+    dd = np.sort(np.linalg.norm(y[IU] - y[JU], axis=1))
+    print("FINAL min distance %.16f" % best)
+    print("angle deg %.12f" % math.degrees(2*math.asin(best/2)))
+    print("contacts within 1e-12: %d, 1e-9: %d, 1e-6: %d" % tuple(
+        int((dd < dd[0] + t).sum()) for t in (1e-12, 1e-9, 1e-6)))
+    print("time %.1f" % (time.time() - t0), flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 6b4860cb2574
+Program 1 finished. Exit status: ok. Run time: 270.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+0.8s w0 0.513307103139058 random
+1.1s w1 0.513472084680564 random
+worker 0 runs 3161 polished 3161
+   0.51347208468056 hits 1587 first from hop
+   0.51330710313906 hits 727 first from random
+   0.51330703505180 hits 1 first from symmetric
+   0.51330695000724 hits 2 first from symmetric
+   0.51330689589365 hits 1 first from hop
+   0.51330685377371 hits 2 first from symmetric
+   0.51330683085154 hits 1 first from hop
+   0.51330680400800 hits 2 first from hop
+worker 1 runs 3156 polished 3156
+   0.51347208468056 hits 1577 first from random
+   0.51330710313906 hits 768 first from symmetric
+   0.51330708608595 hits 1 first from hop
+   0.51330706127638 hits 2 first from symmetric
+   0.51330703633936 hits 1 first from hop
+   0.51330701104762 hits 1 first from random
+   0.51330699432253 hits 1 first from symmetric
+   0.51330697919765 hits 1 first from hop
+FINAL min distance 0.5134720846805645
+angle deg 29.752956396974
+contacts within 1e-12: 102, 1e-9: 102, 1e-6: 102
+time 270.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 6b4860cb2574
