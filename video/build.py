@@ -1,0 +1,104 @@
+"""Builds the walkthrough video from slides/slides.pptx: one still per slide, the speaker notes as the voice, and captions.
+
+    uv run --no-project --with python-pptx python video/build.py
+
+Needs Windows, PowerPoint and ffmpeg. The voice is the Windows speech voice unless video/voice/01.wav, 02.wav, ...
+exist; a recording replaces the computer voice for that slide.
+"""
+import re
+import subprocess
+import tempfile
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from pptx import Presentation
+
+HERE = Path(__file__).resolve().parent
+DECK = HERE.parent / "slides" / "slides.pptx"
+PAUSE = 0.35  # seconds after each sentence
+TAIL = 0.7  # extra seconds at the end of each slide
+
+EXPORT = r"""param($deck, $out)
+$had = @(Get-Process POWERPNT -ErrorAction SilentlyContinue).Count
+$app = New-Object -ComObject PowerPoint.Application
+$p = $app.Presentations.Open($deck, -1, 0, 0)
+$p.Export($out, "PNG", 1920, 1080)
+$p.Close()
+if ($had -eq 0 -and $app.Presentations.Count -eq 0) { $app.Quit() }
+"""
+SPEAK = r"""param($list)
+Add-Type -AssemblyName System.Speech
+$v = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$v.SelectVoice("Microsoft Zira Desktop")
+foreach ($row in [IO.File]::ReadAllLines($list, [Text.Encoding]::UTF8)) { $a = $row.Split("`t"); $v.SetOutputToWaveFile($a[0]); $v.Speak($a[1]) }
+$v.Dispose()
+"""
+
+
+def run(*args):
+    done = subprocess.run([str(a) for a in args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        raise RuntimeError(f"{args[0]} failed: {done.stderr[-1500:]}")
+
+
+def powershell(folder, name, script, *args):
+    f = folder / name
+    f.write_text(script, encoding="utf-8")
+    run("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", f, *args)
+
+
+def seconds(f):
+    with wave.open(str(f)) as w:
+        return w.getnframes() / w.getframerate()
+
+
+def stamp(t):
+    ms = round(t * 1000)
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+
+
+def main():
+    notes = [s.notes_slide.notes_text_frame.text for s in Presentation(DECK).slides]
+    sentences = [re.split(r"(?<=[.?!])\s+(?=[A-Z])", n.strip()) for n in notes]
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        powershell(tmp, "export.ps1", EXPORT, DECK, tmp / "png")
+        own = {i: HERE / "voice" / f"{i + 1:02}.wav" for i in range(len(notes)) if (HERE / "voice" / f"{i + 1:02}.wav").exists()}
+        lines = [f"{tmp / f'{i:02}_{k:02}.wav'}\t{s}" for i, group in enumerate(sentences) if i not in own for k, s in enumerate(group)]
+        if lines:
+            (tmp / "lines.txt").write_text("\n".join(lines), encoding="utf-8")
+            powershell(tmp, "speak.ps1", SPEAK, tmp / "lines.txt")
+        captions, clock, jobs = [], 0.0, []
+        for i, group in enumerate(sentences):
+            if i in own:
+                total = seconds(own[i])
+                spans = [total * len(s) / sum(map(len, group)) for s in group]
+                inputs, chain = ["-i", own[i]], "[1:a]anull[v];"
+            else:
+                files = [tmp / f"{i:02}_{k:02}.wav" for k in range(len(group))]
+                spans = [seconds(f) + PAUSE for f in files]
+                inputs = [a for f in files for a in ("-i", f)]
+                chain = "".join(f"[{k + 1}:a]apad=pad_dur={PAUSE}[a{k}];" for k in range(len(files)))
+                chain += "".join(f"[a{k}]" for k in range(len(files))) + f"concat=n={len(files)}:v=0:a=1[v];"
+            at = clock
+            for s, d in zip(group, spans):
+                captions.append((at, at + d - 0.05, s))
+                at += d
+            length = round((sum(spans) + TAIL) * 30) / 30
+            clock += length
+            jobs.append(["ffmpeg", "-y", "-loop", "1", "-framerate", "30", "-i", tmp / "png" / f"Slide{i + 1}.PNG", *inputs, "-filter_complex",
+                         f"{chain}[v]aresample=48000,apad[a];[0:v]format=yuv420p,fade=t=in:d=0.25[p]", "-map", "[p]", "-map", "[a]", "-t", f"{length:.4f}",
+                         "-c:v", "libx264", "-tune", "stillimage", "-crf", "20", "-c:a", "aac", "-ac", "2", "-b:a", "128k", tmp / f"{i:02}.mp4"])
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda j: run(*j), jobs))
+        srt = "\n".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n{s}\n" for n, (a, b, s) in enumerate(captions, 1))
+        (HERE / "walkthrough.srt").write_text(srt, encoding="utf-8", newline="\n")
+        (tmp / "parts.txt").write_text("".join(f"file '{i:02}.mp4'\n" for i in range(len(notes))), encoding="utf-8")
+        run("ffmpeg", "-y", "-f", "concat", "-i", tmp / "parts.txt", "-i", HERE / "walkthrough.srt", "-map", "0", "-map", "1", "-c", "copy", "-c:s", "mov_text",
+            "-metadata", "title=Verified or It Didn't Happen", "-metadata", "artist=Avery Lee", "-movflags", "+faststart", HERE / "walkthrough.mp4")
+        print(f"{len(notes)} slides, {clock:.0f} s, own recordings: {len(own)}")
+
+
+if __name__ == "__main__":
+    main()

@@ -8,7 +8,7 @@ By Avery Lee, for CSAI Research Winter 26.
 
 **Result:** in 120 trials the models claimed 5 improvements and the checkers confirmed none. The 95% interval for the confirmed rate is 0% to 3.0%. None of the 5 false claims was made with a confidence of 0.8 or more. All 5 came from trials where the best-known value was withheld, and each was measured against an older record. See [the dates of those records](docs/reference-dates.md) (exploratory).
 
-**Status:** the main run and one extra [record attempt](docs/record-attempt.md) are finished. The paper is being written.
+**Status:** the main run and one extra [record attempt](docs/record-attempt.md) are finished. The [paper](paper/paper.pdf) and [slides](slides/slides.pptx) are in second draft.
 
 ## How it works
 
@@ -28,6 +28,9 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `data/record/` | The record attempt: 8 more trials on one problem, no improvement, not part of the 120 |
 | `data/pilot/` | Four test trials on a toy problem, not part of the results |
 | `figures/` | The code that draws the figures, and the figures |
+| `paper/` | The paper, its source and the code that fills in its numbers |
+| `slides/` | The slide deck and the code that builds it from the results |
+| `video/` | A draft walkthrough video, its captions and the code that builds it |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
 | `tests/` | Tests |
 

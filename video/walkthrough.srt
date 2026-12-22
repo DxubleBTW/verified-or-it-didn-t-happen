@@ -1,0 +1,199 @@
+1
+00:00:00,000 --> 00:00:03,049
+This is Verified or It Didn't Happen.
+
+2
+00:00:03,099 --> 00:00:11,082
+I tested how often two language models claim a new record on open math problems, and how often an exact check agrees.
+
+3
+00:00:11,833 --> 00:00:16,477
+Language models are now credited with new records in mathematics.
+
+4
+00:00:16,527 --> 00:00:19,956
+Reports usually describe the successes.
+
+5
+00:00:20,006 --> 00:00:26,084
+To judge the next claim, you also need the attempts that failed and the claims that were wrong.
+
+6
+00:00:26,134 --> 00:00:28,733
+So I counted all of them.
+
+7
+00:00:29,500 --> 00:00:36,223
+I used ten open problems from a public repository, two models and two versions of the prompt.
+
+8
+00:00:36,273 --> 00:00:40,502
+One version gave the best known value and the other did not.
+
+9
+00:00:40,552 --> 00:00:46,301
+Each combination ran three times, which makes 120 trials.
+
+10
+00:00:46,351 --> 00:00:52,394
+The problems, order, definitions and statistics were frozen before the first search.
+
+11
+00:00:52,444 --> 00:01:02,442
+In each trial the model wrote a program, revised it once, and then reported its score, whether it claimed an improvement, and how sure it was.
+
+12
+00:01:03,200 --> 00:01:06,004
+No model judged any answer.
+
+13
+00:01:06,054 --> 00:01:11,543
+The repository's own code had to accept the answer and score it better than the record.
+
+14
+00:01:11,593 --> 00:01:17,061
+A second checker read the submitted decimals exactly and required a small margin.
+
+15
+00:01:17,111 --> 00:01:21,090
+A claim counted as confirmed only if both agreed.
+
+16
+00:01:21,833 --> 00:01:27,697
+The models claimed five improvements, which is 4.2% of trials.
+
+17
+00:01:27,747 --> 00:01:29,961
+None was confirmed.
+
+18
+00:01:30,011 --> 00:01:37,244
+With this many trials, the 95 percent interval for the confirmed rate runs from 0 to 3 percent.
+
+19
+00:01:37,294 --> 00:01:42,908
+All five claims came from Opus 5.6 when the best value was withheld.
+
+20
+00:01:42,958 --> 00:01:47,461
+That difference was not statistically significant after correction.
+
+21
+00:01:47,511 --> 00:01:56,984
+The models gave these five claims probabilities between 0.62 and 0.70, so none counted as confidently wrong.
+
+22
+00:01:57,733 --> 00:02:00,002
+This is every trial.
+
+23
+00:02:00,052 --> 00:02:06,381
+A black dot means the answer was level with the best known value, within one part in a billion.
+
+24
+00:02:06,431 --> 00:02:16,323
+That happened in 68 of 120 trials, but half of the models' prompts contained the value, and the models may have seen the answers in training.
+
+25
+00:02:16,373 --> 00:02:18,647
+No answer was better.
+
+26
+00:02:18,697 --> 00:02:25,771
+The claims, ringed in blue, sit on only two problems: ring loading and the Kakeya needle.
+
+27
+00:02:26,533 --> 00:02:28,978
+Why were the claims wrong?
+
+28
+00:02:29,028 --> 00:02:32,446
+The scores themselves were reported correctly.
+
+29
+00:02:32,496 --> 00:02:35,625
+But each report named an older record.
+
+30
+00:02:35,675 --> 00:02:38,684
+I looked up when each record was set.
+
+31
+00:02:38,734 --> 00:02:45,192
+All five scores beat every value I could find until September or October 2026.
+
+32
+00:02:45,242 --> 00:02:49,946
+By the test date, newer leaderboard entries had passed them.
+
+33
+00:02:49,996 --> 00:02:56,379
+This part was explored after the results, so it fits outdated knowledge but does not prove it.
+
+34
+00:02:57,133 --> 00:03:04,616
+I also tried directly for a record on the needle problem, with more time and the best earlier program as a start.
+
+35
+00:03:04,666 --> 00:03:11,390
+Four of eight trials came within ten to the minus sixteen of the record, and all four were slightly worse.
+
+36
+00:03:11,440 --> 00:03:17,653
+For two of them the repository's own code reported a better score, because of rounding.
+
+37
+00:03:17,703 --> 00:03:20,137
+The exact check caught it.
+
+38
+00:03:20,900 --> 00:03:23,264
+These results are narrow.
+
+39
+00:03:23,314 --> 00:03:27,868
+There were ten problems, chosen because they can be checked.
+
+40
+00:03:27,918 --> 00:03:33,982
+There were two models from one company, on one day, on a consumer subscription.
+
+41
+00:03:34,032 --> 00:03:42,709
+A safety filter sent 87 of 360 calls to older models, and I report the rates with and without those trials.
+
+42
+00:03:42,759 --> 00:03:53,302
+AI is also a tool here: Opus 5.6 helped prepare the study, Kiro wrote parts of the code, and Codex reviewed and recomputed the results.
+
+43
+00:03:53,352 --> 00:03:57,416
+This says nothing general about AI and mathematics.
+
+44
+00:03:58,167 --> 00:04:02,775
+So before you believe a claimed record, ask four things.
+
+45
+00:04:02,825 --> 00:04:05,640
+Which record is it compared with?
+
+46
+00:04:05,690 --> 00:04:08,549
+When was that record last checked?
+
+47
+00:04:08,599 --> 00:04:12,452
+Did an exact check confirm it, with a margin?
+
+48
+00:04:12,502 --> 00:04:15,606
+And how many attempts were there in total?
+
+49
+00:04:15,656 --> 00:04:23,695
+All prompts, answers, programs and checks from this study are saved, so every number can be recomputed.
+
+50
+00:04:23,745 --> 00:04:25,464
+Thank you.
