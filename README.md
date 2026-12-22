@@ -54,6 +54,7 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `slides/` | The slide deck, its sketches (drawn by code from the results), and the code that builds them |
 | `video/` | The walkthrough script, a draft video with a computer voice, and the code that builds it |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
+| `docs/devpost/` | The text and diagrams of the Devpost page, and the code that draws the diagrams |
 | `tests/` | Tests |
 
 ## Check the results yourself
@@ -82,6 +83,7 @@ uv run python figures/make.py
 uv run python figures/objects.py
 uv run --with typst --with pypdf python paper/build.py
 uv run --with segno python slides/sketch.py
+uv run python docs/devpost/diagrams.py
 node slides/build.js
 ```
 
