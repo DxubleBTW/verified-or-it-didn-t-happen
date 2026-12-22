@@ -1,0 +1,22 @@
+[
+ {
+  "gate2": "no_candidate",
+  "score": null,
+  "gap": null,
+  "gate1_accepted": false,
+  "gate1_beats": false,
+  "gate1_score": null,
+  "below_margin": false,
+  "reason": ""
+ },
+ {
+  "gate2": "no_improvement",
+  "score": "2.656000000000000128",
+  "gap": "-0.283572771206321972",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 2.656,
+  "below_margin": false,
+  "reason": "target 2.939572772206322"
+ }
+]

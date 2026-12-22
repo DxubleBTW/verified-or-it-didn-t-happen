@@ -6,7 +6,7 @@ When AI models work on open maths problems, how often do they claim an improveme
 
 By Avery Lee, for CSAI Research Winter 26.
 
-**Status:** the main run is in progress. No results yet.
+**Status:** the main run finished on 22 December 2026 with all 120 trials complete. Scores are in `data/main/results.json`. The analysis is still being checked.
 
 ## How it works
 

@@ -1,0 +1,22 @@
+[
+ {
+  "gate2": "no_improvement",
+  "score": "2.939572771206309016",
+  "gap": "-1.3084e-14",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 2.9395727712063096,
+  "below_margin": false,
+  "reason": "target 2.939572772206322"
+ },
+ {
+  "gate2": "no_improvement",
+  "score": "2.9395727712061895",
+  "gap": "-1.326e-13",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 2.9395727712061896,
+  "below_margin": false,
+  "reason": "target 2.939572772206322"
+ }
+]

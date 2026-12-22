@@ -68,7 +68,7 @@ def _state(d: Path) -> str:
 def _cost(d: Path) -> dict:
     calls = [read_json(f) for f in sorted(d.glob("call?.json"))]
     runs = [read_json(f) for f in sorted(d.glob("run?.json"))]
-    failed = [a for a in read_lines(d / "attempts.jsonl") if a["outcome"] != "ok"]
+    failed = [a for a in read_lines(d / "attempts.jsonl") if a["outcome"] in ("transport_error", "usage_limit")]  # "unexpected" answers were kept
     use = lambda *keys: sum(v.get(k) or 0 for c in calls for v in (c.get("modelUsage") or {}).values() for k in keys)
     return dict(calls=len(calls), runs=sum(r.get("program") is not None for r in runs),
                 input_tokens=use("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens"),

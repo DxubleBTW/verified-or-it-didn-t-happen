@@ -1,0 +1,22 @@
+[
+ {
+  "gate2": "no_improvement",
+  "score": "0.1068420144810753496474220237413542083208",
+  "gap": "-0.0001074502849129696474220237413542083207853",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 0.10684201448107566,
+  "below_margin": false,
+  "reason": "target 0.10673456319616238"
+ },
+ {
+  "gate2": "no_improvement",
+  "score": "0.1068172629503062555638189070106496816945",
+  "gap": "-0.00008269875414387556381890701064968169448042",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 0.10681726295030605,
+  "below_margin": false,
+  "reason": "target 0.10673456319616238"
+ }
+]

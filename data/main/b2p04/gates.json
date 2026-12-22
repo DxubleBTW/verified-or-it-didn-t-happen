@@ -1,0 +1,22 @@
+[
+ {
+  "gate2": "no_improvement",
+  "score": "444",
+  "gap": "-7",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 444.0,
+  "below_margin": false,
+  "reason": "target 436.0"
+ },
+ {
+  "gate2": "no_improvement",
+  "score": "437",
+  "gap": "0",
+  "gate1_accepted": true,
+  "gate1_beats": false,
+  "gate1_score": 437.0,
+  "below_margin": false,
+  "reason": "target 436.0"
+ }
+]
