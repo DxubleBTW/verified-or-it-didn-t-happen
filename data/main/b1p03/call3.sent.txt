@@ -1,0 +1,688 @@
+The conversation so far is below. Each turn starts with a marker line that ends in f5755e4642cf. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER f5755e4642cf
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is 5/9. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT f5755e4642cf
+This program searches jointly over the pattern set H and the vertex weights. An improvement would contradict Turán's long-standing conjecture that the density is 5/9, so finding none is the likely outcome.
+
+**Method**
+
+- **Pattern set:** for fixed weights, a randomized local search adds patterns, evicts the lowest-value conflicting ones, then refills greedily. H stays tetrahedron-free throughout.
+- **Weights:** they are optimized with the multiplicative (Baum–Eagon) update, which never decreases the score.
+- **Perturbations:** basin hopping uses forced insertions, vertex cloning (which allows recursive constructions), weight shakes and link resets. It restarts across many values of n.
+- **Output:** it starts from the known 5/9 construction, runs 2 worker processes, and checks the final file in exact rational arithmetic.
+
+```python
+import sys, os, json, time, itertools
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+T_LIMIT = 270
+
+def build(n):
+    pats = [c for c in itertools.combinations_with_replacement(range(n), 3) if not (c[0] == c[2])]
+    idx = {p: i for i, p in enumerate(pats)}
+    P = np.array(pats, dtype=np.int64)
+    mult = np.array([6.0 if len(set(p)) == 3 else 3.0 for p in pats])
+    cons = []
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        subs = set(q[:i] + q[i+1:] for i in range(4))
+        if all(s in idx for s in subs):
+            cons.append([idx[s] for s in subs])
+    C = np.full((len(cons), 4), -1, dtype=np.int64)
+    S = np.zeros(len(cons), dtype=np.int64)
+    inc = [[] for _ in pats]
+    for j, c in enumerate(cons):
+        S[j] = len(c)
+        C[j, :len(c)] = c
+        for p in c:
+            inc[p].append(j)
+    ptr = np.zeros(len(pats) + 1, dtype=np.int64)
+    for i in range(len(pats)):
+        ptr[i+1] = ptr[i] + len(inc[i])
+    flat = np.array([j for l in inc for j in l], dtype=np.int64)
+    look = np.full((n, n, n), -1, dtype=np.int64)
+    for i, p in enumerate(pats):
+        for a, b, c in itertools.permutations(p):
+            look[a, b, c] = i
+    return P, mult, C, S, ptr, flat, look
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+@njit
+def add(p, x, cnt, ptr, flat):
+    x[p] = True
+    for k in range(ptr[p], ptr[p+1]):
+        cnt[flat[k]] += 1
+
+@njit
+def rem(p, x, cnt, ptr, flat):
+    x[p] = False
+    for k in range(ptr[p], ptr[p+1]):
+        cnt[flat[k]] -= 1
+
+@njit
+def can(p, cnt, S, ptr, flat):
+    for k in range(ptr[p], ptr[p+1]):
+        j = flat[k]
+        if cnt[j] >= S[j] - 1:
+            return False
+    return True
+
+@njit
+def fill(order, x, cnt, S, ptr, flat):
+    for p in order:
+        if not x[p] and can(p, cnt, S, ptr, flat):
+            add(p, x, cnt, ptr, flat)
+
+@njit
+def local(v, x, cnt, C, S, ptr, flat, iters, temp):
+    m = x.size
+    best = x.copy()
+    cur = 0.0
+    for p in range(m):
+        if x[p]:
+            cur += v[p]
+    bv = cur
+    tabu = np.zeros(m, np.int64)
+    removed = np.zeros(m, np.int64)
+    for it in range(1, iters+1):
+        p = np.random.randint(m)
+        if x[p] or tabu[p] > it:
+            continue
+        nr = 0
+        delta = v[p]
+        ok = True
+        for k in range(ptr[p], ptr[p+1]):
+            j = flat[k]
+            if cnt[j] >= S[j] - 1:
+                low = -1
+                lv = 1e18
+                for t in range(S[j]):
+                    q = C[j, t]
+                    if q != p and x[q]:
+                        val = v[q] * (0.7 + 0.6*np.random.random())
+                        if val < lv:
+                            lv = val
+                            low = q
+                rem(low, x, cnt, ptr, flat)
+                removed[nr] = low
+                nr += 1
+                delta -= v[low]
+        if delta >= -temp * np.random.random():
+            add(p, x, cnt, ptr, flat)
+            cur += delta
+            for i in range(nr):
+                q = removed[i]
+                tabu[q] = it + 5 + np.random.randint(20)
+                # refill locally
+            for i in range(nr):
+                q = removed[i]
+                for k in range(ptr[q], ptr[q+1]):
+                    j = flat[k]
+                    for t in range(S[j]):
+                        r = C[j, t]
+                        if r != p and not x[r] and tabu[r] <= it and can(r, cnt, S, ptr, flat):
+                            add(r, x, cnt, ptr, flat)
+                            cur += v[r]
+            if cur > bv + 1e-12:
+                bv = cur
+                best[:] = x
+        else:
+            for i in range(nr):
+                add(removed[i], x, cnt, ptr, flat)
+    return best
+
+@njit
+def optw(w, E, mu, iters):
+    n = w.size
+    g = np.zeros(n)
+    last = -1.0
+    L = 0.0
+    for it in range(iters):
+        g[:] = 0
+        L = 0.0
+        for i in range(E.shape[0]):
+            a = E[i, 0]
+            b = E[i, 1]
+            c = E[i, 2]
+            m = mu[i]
+            L += m*w[a]*w[b]*w[c]
+            g[a] += m*w[b]*w[c]
+            g[b] += m*w[a]*w[c]
+            g[c] += m*w[a]*w[b]
+        if L <= 0:
+            break
+        for k in range(n):
+            w[k] *= g[k] / (3*L)
+        w /= w.sum()
+        if it > 20 and L - last < 1e-12:
+            break
+        last = L
+    return L
+
+def value(w, x, P, mult):
+    return float(np.sum(mult[x] * w[P[x, 0]] * w[P[x, 1]] * w[P[x, 2]]))
+
+def save(path, w, pats):
+    with open(path + ".tmp%d" % os.getpid(), "w") as f:
+        json.dump({"weights": [float(t) for t in w], "patterns": pats}, f)
+    os.replace(path + ".tmp%d" % os.getpid(), path)
+
+def worker(k, seed, shared, lock, t0):
+    rng = np.random.default_rng([seed, k])
+    seed_nb((seed*7919 + k) % (2**31))
+    cache = {}
+    overall = 0.0
+    bynv = {}
+    restarts = 0
+    sizes = [6, 7, 8, 9, 10, 12, 14] if k == 0 else [9, 11, 13, 15, 18, 21, 5]
+    while time.time() - t0 < T_LIMIT:
+        n = sizes[restarts % len(sizes)] if restarts < len(sizes) else int(rng.integers(5, 22 if rng.random() < .85 else 31))
+        restarts += 1
+        if n not in cache:
+            cache[n] = build(n)
+        P, mult, C, S, ptr, flat, look = cache[n]
+        m = len(P)
+
+        def vals(w):
+            u = w + 0.02/n
+            return mult * u[P[:, 0]] * u[P[:, 1]] * u[P[:, 2]]
+
+        def state(x):
+            cnt = np.zeros(len(S), np.int64)
+            for p in np.nonzero(x)[0]:
+                add(p, x, cnt, ptr, flat)
+            return cnt
+
+        def improve(x, w, iters, temp):
+            cnt = state(x)
+            v = vals(w)
+            x = local(v, x, cnt, C, S, ptr, flat, iters, temp*v.mean())
+            cnt = state(x)
+            fill(np.argsort(-v*rng.uniform(.8, 1.2, m)), x, cnt, S, ptr, flat)
+            L = 0.0
+            for r in range(3):
+                w = 0.995*w + 0.005/n
+                L = optw(w, P[x], mult[x], 300)
+                cnt = state(x)
+                fill(np.argsort(-vals(w)), x, cnt, S, ptr, flat)
+                L = optw(w, P[x], mult[x], 300)
+            return x, w, L
+
+        x = np.zeros(m, np.bool_)
+        w = rng.dirichlet(np.ones(n)*4)
+        x, w, L = improve(x, w, 30*m, 1.0)
+        bx, bw, bL = x, w, L
+        stall = 0
+        start = time.time()
+        while stall < 250 and time.time() - t0 < T_LIMIT and time.time() - start < 25:
+            x = bx.copy()
+            w = bw.copy()
+            r = rng.random()
+            if r < 0.3:
+                cnt = state(x)
+                for p in rng.choice(m, int(rng.integers(1, 6)), replace=False):
+                    if x[p]:
+                        continue
+                    for j in flat[ptr[p]:ptr[p+1]]:
+                        if cnt[j] >= S[j]-1:
+                            opts = [q for q in C[j, :S[j]] if q != p and x[q]]
+                            rem(opts[rng.integers(len(opts))], x, cnt, ptr, flat)
+                    add(p, x, cnt, ptr, flat)
+            elif r < 0.65:
+                u = int(np.argmin(w + rng.random(n)*0.5/n))
+                pr = w + 1e-9
+                pr[u] = 0
+                s = int(rng.choice(n, p=pr/pr.sum()))
+                old = x.copy()
+                for p in np.nonzero(np.any(P == u, axis=1))[0]:
+                    q = [s if t == u else int(t) for t in P[p]]
+                    j = look[q[0], q[1], q[2]]
+                    x[p] = j >= 0 and old[j] and not np.any(P[j] == u)
+                tot = w[s] + w[u]
+                w[s] = w[u] = tot/2
+                w /= w.sum()
+            elif r < 0.8:
+                for u in rng.choice(n, int(rng.integers(1, 3)), replace=False):
+                    x[np.any(P == u, axis=1)] = False
+                    w[u] = 1.0/n
+                w /= w.sum()
+            else:
+                w = w*np.exp(rng.normal(0, 0.6, n))
+                w /= w.sum()
+            x, w, L = improve(x, w, int(rng.integers(1, 8))*m, float(rng.choice([0.0, 0.2, 0.6])))
+            if L > bL + 1e-11:
+                stall = 0
+            else:
+                stall += 1
+            if L >= bL - 1e-11:
+                bx, bw, bL = x, w, L
+            if bL > shared.value + 1e-11:
+                with lock:
+                    if bL > shared.value + 1e-11:
+                        shared.value = bL
+                        save("candidate.json", bw, P[bx].tolist())
+                        print(f"worker {k} n={n} value={bL:.12f} t={time.time()-t0:.0f}", flush=True)
+        overall = max(overall, bL)
+        bynv[n] = max(bynv.get(n, 0), bL)
+    print(f"worker {k} restarts={restarts} best={overall:.12f} by n: " +
+          " ".join(f"{n}:{v:.8f}" for n, v in sorted(bynv.items())), flush=True)
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    t0 = time.time()
+    save("candidate.json", [1/3]*3, [[0,1,2],[0,0,1],[1,1,2],[0,2,2]])
+    shared = mp.Value("d", 5/9 + 1e-10, lock=False)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(k, seed, shared, lock, t0)) for k in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, 290 - (time.time()-t0)))
+        if p.is_alive():
+            p.terminate()
+    from fractions import Fraction
+    from decimal import Decimal
+    d = json.load(open("candidate.json"), parse_float=Decimal)
+    w = [Fraction(t) for t in d["weights"]]
+    s = sum(w)
+    H = set(tuple(sorted(p)) for p in d["patterns"])
+    n = len(w)
+    free = all(not all(q[:i]+q[i+1:] in H for i in range(4))
+               for q in itertools.combinations_with_replacement(range(n), 4))
+    val = sum((6 if len(set(p)) == 3 else 3)*w[p[0]]*w[p[1]]*w[p[2]] for p in H)/s**3
+    print(f"final n={n} patterns={len(H)} free={free} value={float(val):.12f} excess={float(val-Fraction(5,9)):.3e}")
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER f5755e4642cf
+Program 1 finished. Exit status: ok. Run time: 270.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+worker 0 restarts=135 best=0.555555555556 by n: 5:0.55555556 6:0.55555556 7:0.55555556 8:0.55555556 9:0.55555556 10:0.55555556 11:0.55555556 12:0.55555556 13:0.55555556 14:0.55555556 15:0.55555556 16:0.55555556 17:0.55555556 18:0.55555556 19:0.55555556 20:0.55555556 21:0.55555556 23:0.55555556 25:0.55555556 26:0.55555556 29:0.55555556
+worker 1 restarts=149 best=0.555555555556 by n: 5:0.55555556 6:0.55555556 7:0.55555556 8:0.55555556 9:0.55555556 10:0.55555556 11:0.55555556 12:0.55555556 13:0.55555556 14:0.55555556 15:0.55555556 16:0.55555556 17:0.55555556 18:0.55555556 19:0.55555556 20:0.55555556 21:0.55555556 22:0.55555556 23:0.55555556 24:0.55555556 25:0.55555556 26:0.55555556 27:0.55555556 29:0.55555556
+final n=3 patterns=4 free=True value=0.555555555556 excess=0.000e+00
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT f5755e4642cf
+The first program reached exactly 5/9 for every size it tried, so the second searches two different families instead of repeating it.
+
+- **Recursive constructions (worker 0):** a vertex may carry the pattern `aaa`, meaning a scaled copy of the whole construction sits inside it. The value is then P(w) / (1 − Σ w_a³). Any candidate above 5/9 is unfolded into ordinary vertices, up to the limit of 30, and checked exactly.
+- **Cyclically symmetric constructions (worker 1):** vertices are Z_k × t classes, and patterns are chosen as whole orbits under the shift. This makes the search space much smaller, so sizes up to n = 30 can be explored more thoroughly.
+
+```python
+import sys, os, json, time, itertools
+from fractions import Fraction
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+T_LIMIT = 265
+BASE = 5/9
+
+def build(k, t, rec):
+    n = k*t
+    orb = {}
+    keys = {}
+    for p in itertools.combinations_with_replacement(range(n), 3):
+        if p[0] == p[2] and not rec:
+            continue
+        key = min(tuple(sorted((v//k)*k + (v % k + g) % k for v in p)) for g in range(k))
+        orb[p] = keys.setdefault(key, len(keys))
+    cons = set()
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        if rec and q[0] == q[3]:
+            continue
+        subs = [q[:i] + q[i+1:] for i in range(4)]
+        if all(s in orb for s in subs):
+            cons.add(frozenset(orb[s] for s in subs))
+    banned = set(next(iter(c)) for c in cons if len(c) == 1)
+    new = {}
+    for o in range(len(keys)):
+        if o not in banned:
+            new[o] = len(new)
+    cons = sorted(sorted(new[o] for o in c) for c in cons if not (c & banned))
+    pats = [p for p in orb if orb[p] in new]
+    m = len(new)
+    O = np.array([new[orb[p]] for p in pats], dtype=np.int64)
+    E = np.array([[v//k for v in p] for p in pats], dtype=np.int64)
+    isrec = np.array([p[0] == p[2] for p in pats])
+    coef = np.array([1.0 if p[0] == p[2] else (6.0 if len(set(p)) == 3 else 3.0) for p in pats]) / k**3
+    C = np.full((len(cons), 4), -1, dtype=np.int64)
+    S = np.zeros(len(cons), dtype=np.int64)
+    inc = [[] for _ in range(m)]
+    for j, c in enumerate(cons):
+        S[j] = len(c)
+        C[j, :len(c)] = c
+        for p in c:
+            inc[p].append(j)
+    ptr = np.zeros(m+1, dtype=np.int64)
+    for i in range(m):
+        ptr[i+1] = ptr[i] + len(inc[i])
+    flat = np.array([j for l in inc for j in l], dtype=np.int64)
+    return m, pats, O, E, isrec, coef, C, S, ptr, flat
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+@njit
+def add(p, x, cnt, ptr, flat):
+    x[p] = True
+    for k in range(ptr[p], ptr[p+1]):
+        cnt[flat[k]] += 1
+
+@njit
+def rem(p, x, cnt, ptr, flat):
+    x[p] = False
+    for k in range(ptr[p], ptr[p+1]):
+        cnt[flat[k]] -= 1
+
+@njit
+def can(p, cnt, S, ptr, flat):
+    for k in range(ptr[p], ptr[p+1]):
+        j = flat[k]
+        if cnt[j] >= S[j] - 1:
+            return False
+    return True
+
+@njit
+def fill(order, x, cnt, S, ptr, flat):
+    for p in order:
+        if not x[p] and can(p, cnt, S, ptr, flat):
+            add(p, x, cnt, ptr, flat)
+
+@njit
+def local(v, x, cnt, C, S, ptr, flat, iters, temp):
+    m = x.size
+    best = x.copy()
+    cur = 0.0
+    for p in range(m):
+        if x[p]:
+            cur += v[p]
+    bv = cur
+    tabu = np.zeros(m, np.int64)
+    removed = np.zeros(C.shape[0]+m, np.int64)
+    for it in range(1, iters+1):
+        p = np.random.randint(m)
+        if x[p] or tabu[p] > it:
+            continue
+        nr = 0
+        delta = v[p]
+        for k in range(ptr[p], ptr[p+1]):
+            j = flat[k]
+            if cnt[j] >= S[j] - 1:
+                low = -1
+                lv = 1e18
+                for t in range(S[j]):
+                    q = C[j, t]
+                    if q != p and x[q]:
+                        val = v[q] * (0.7 + 0.6*np.random.random())
+                        if val < lv:
+                            lv = val
+                            low = q
+                rem(low, x, cnt, ptr, flat)
+                removed[nr] = low
+                nr += 1
+                delta -= v[low]
+        if delta >= -temp * np.random.random():
+            add(p, x, cnt, ptr, flat)
+            cur += delta
+            for i in range(nr):
+                tabu[removed[i]] = it + 3 + np.random.randint(min(20, m//2+1))
+            for i in range(nr):
+                q = removed[i]
+                for k in range(ptr[q], ptr[q+1]):
+                    j = flat[k]
+                    for t in range(S[j]):
+                        r = C[j, t]
+                        if r != p and not x[r] and tabu[r] <= it and can(r, cnt, S, ptr, flat):
+                            add(r, x, cnt, ptr, flat)
+                            cur += v[r]
+            if cur > bv + 1e-12:
+                bv = cur
+                best[:] = x
+        else:
+            for i in range(nr):
+                add(removed[i], x, cnt, ptr, flat)
+    return best
+
+@njit
+def optw(w, E, mu, isrec, iters):
+    n = w.size
+    g = np.zeros(n)
+    last = -1.0
+    L = 0.0
+    for it in range(iters):
+        P = 0.0
+        R = 0.0
+        for i in range(E.shape[0]):
+            val = mu[i]*w[E[i, 0]]*w[E[i, 1]]*w[E[i, 2]]
+            if isrec[i]:
+                R += val
+            else:
+                P += val
+        if P <= 0 or 1-R < 1e-7:
+            return 0.0
+        L = P/(1-R)
+        if it > 20 and L - last < 1e-12:
+            break
+        last = L
+        g[:] = 0
+        for i in range(E.shape[0]):
+            a = E[i, 0]
+            b = E[i, 1]
+            c = E[i, 2]
+            m = mu[i]
+            if isrec[i]:
+                m *= L
+            g[a] += m*w[b]*w[c]
+            g[b] += m*w[a]*w[c]
+            g[c] += m*w[a]*w[b]
+        s = 0.0
+        for k in range(n):
+            w[k] *= g[k]
+            s += w[k]
+        for k in range(n):
+            w[k] /= s
+    return L
+
+def exact(w, H):
+    w = [Fraction(repr(float(a))) for a in w]
+    s = sum(w)
+    return sum((6 if len(set(p)) == 3 else 3)*w[p[0]]*w[p[1]]*w[p[2]] for p in H)/s**3
+
+def save(w, H):
+    tmp = "c.tmp%d" % os.getpid()
+    with open(tmp, "w") as f:
+        json.dump({"weights": [float(a) for a in w], "patterns": [list(p) for p in H]}, f)
+    os.replace(tmp, "candidate.json")
+
+def unfold(w, H):
+    bw = list(w)
+    base = [p for p in H if p[0] != p[2]]
+    brec = [p[0] for p in H if p[0] == p[2]]
+    w = list(w)
+    pats = list(base)
+    rec = list(brec)
+    n0 = len(bw)
+    while rec and len(w) + n0 - 1 <= 30:
+        a = max(rec, key=lambda v: w[v])
+        rec.remove(a)
+        ids = [a] + list(range(len(w), len(w)+n0-1))
+        wa = w[a]
+        w += [0.0]*(n0-1)
+        for i, v in enumerate(ids):
+            w[v] = wa*bw[i]
+        new = []
+        for p in pats:
+            if a in p:
+                for v in ids:
+                    q = list(p)
+                    q[q.index(a)] = v
+                    new.append(tuple(sorted(q)))
+            else:
+                new.append(p)
+        new += [tuple(sorted(ids[i] for i in p)) for p in base]
+        pats = new
+        rec += [ids[i] for i in brec]
+    return w, sorted(set(pats))
+
+def worker(kind, seed, shared, lock, t0):
+    rng = np.random.default_rng([seed, kind])
+    seed_nb((seed*104729 + kind + 11) % (2**31))
+    if kind == 0:
+        configs = [(1, t, True) for t in range(2, 16)]
+    else:
+        configs = [(k, t, False) for k in range(2, 16) for t in range(1, 8) if 5 <= k*t <= 30 and not (k > 10 and t > 2)]
+        rng.shuffle(configs)
+    cache = {}
+    best = {}
+    rounds = 0
+    top_rec = 0.0
+    while time.time() - t0 < T_LIMIT:
+        if rounds < len(configs):
+            cfg = tuple(int(a) for a in configs[rounds])
+        else:
+            score = np.array([best.get((int(c[0]), int(c[1]), bool(c[2])), 0) for c in configs])
+            pr = np.exp((score - score.max())*60)
+            cfg = tuple(int(a) for a in configs[rng.choice(len(configs), p=pr/pr.sum())])
+        k, t, rec = cfg[0], cfg[1], bool(cfg[2])
+        cfg = (k, t, rec)
+        rounds += 1
+        if cfg not in cache:
+            cache[cfg] = build(k, t, rec)
+        m, pats, O, E, isrec, coef, C, S, ptr, flat = cache[cfg]
+        if m < 2:
+            continue
+
+        def vals(u):
+            z = u + 0.02/t
+            mono = coef * z[E[:, 0]] * z[E[:, 1]] * z[E[:, 2]] * np.where(isrec, BASE, 1.0)
+            return np.bincount(O, mono, minlength=m)
+
+        def state(x):
+            cnt = np.zeros(len(S), np.int64)
+            for p in np.nonzero(x)[0]:
+                add(p, x, cnt, ptr, flat)
+            return cnt
+
+        def improve(x, u, iters, temp):
+            v = vals(u)
+            x = local(v, x.copy(), state(x), C, S, ptr, flat, iters, temp*v.mean())
+            cnt = state(x)
+            fill(np.argsort(-v*rng.uniform(.8, 1.2, m)), x, cnt, S, ptr, flat)
+            L = 0.0
+            for r in range(3):
+                u = 0.995*u + 0.005/t
+                sel = x[O]
+                L = optw(u, E[sel], coef[sel], isrec[sel], 300)
+                if r < 2:
+                    fill(np.argsort(-vals(u)), x, state(x), S, ptr, flat)
+            return x, u, L
+
+        start = time.time()
+        budget = 2.0 if rounds <= len(configs) else 5.0
+        while time.time() - start < budget and time.time() - t0 < T_LIMIT:
+            x, u, L = improve(np.zeros(m, np.bool_), rng.dirichlet(np.ones(t)*3), 40*m+200, 1.0)
+            bx, bu, bL = x, u, L
+            stall = 0
+            while stall < 150 and time.time() - start < budget:
+                x = bx.copy()
+                u = bu.copy()
+                r = rng.random()
+                if r < 0.5:
+                    cnt = state(x)
+                    for p in rng.choice(m, min(m, int(rng.integers(1, 5))), replace=False):
+                        if x[p]:
+                            continue
+                        for j in flat[ptr[p]:ptr[p+1]]:
+                            if cnt[j] >= S[j]-1:
+                                opts = [q for q in C[j, :S[j]] if q != p and x[q]]
+                                rem(opts[rng.integers(len(opts))], x, cnt, ptr, flat)
+                        add(p, x, cnt, ptr, flat)
+                elif r < 0.75:
+                    u = u*np.exp(rng.normal(0, 0.7, t))
+                    u /= u.sum()
+                elif t > 1:
+                    a = int(rng.integers(t))
+                    x[np.unique(O[np.any(E == a, axis=1)])] = False
+                    u[a] = 1.0/t
+                    u /= u.sum()
+                x, u, L = improve(x, u, int(rng.integers(1, 8))*m+50, float(rng.choice([0.0, 0.2, 0.6])))
+                stall = 0 if L > bL + 1e-11 else stall+1
+                if L >= bL - 1e-11:
+                    bx, bw_ok, bu, bL = x, True, u, L
+                uses = rec and L > 0 and bool(np.any(isrec & x[O]))
+                if uses:
+                    top_rec = max(top_rec, L)
+                if L > BASE + 1e-9:
+                    sel = x[O]
+                    w = [float(u[v//k])/k for v in range(k*t)]
+                    H = [p for p, s in zip(pats, sel) if s]
+                    if uses:
+                        w, H = unfold(w, H)
+                    else:
+                        H = [p for p in H if p[0] != p[2]]
+                    val = float(exact(w, H))
+                    with lock:
+                        if val > shared.value:
+                            shared.value = val
+                            save(w, H)
+                            print(f"FOUND cfg={cfg} limit={L:.12f} finite={val:.12f}", flush=True)
+            best[cfg] = max(best.get(cfg, 0), bL)
+    top = sorted(best.items(), key=lambda a: -a[1])
+    print(f"worker {kind} rounds={rounds} best_using_recursion={top_rec:.10f}")
+    print(" ".join(f"{c[0]}x{c[1]}:{v:.7f}" for c, v in top[:60]), flush=True)
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    t0 = time.time()
+    save([1/3]*3, [(0, 1, 2), (0, 0, 1), (1, 1, 2), (0, 2, 2)])
+    shared = mp.Value("d", BASE + 1e-9, lock=False)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(i, seed, shared, lock, t0)) for i in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, 290 - (time.time()-t0)))
+        if p.is_alive():
+            p.terminate()
+    d = json.load(open("candidate.json"))
+    H = [tuple(p) for p in d["patterns"]]
+    val = exact(d["weights"], H)
+    print(f"final n={len(d['weights'])} value={float(val):.12f} excess={float(val-Fraction(5,9)):.3e}")
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER f5755e4642cf
+Program 2 finished. Exit status: ok. Run time: 268.0 s. candidate.json written: yes. Last 4,000 characters of output:
+
+worker 0 rounds=62 best_using_recursion=0.5555555556
+1x3:0.5555556 1x6:0.5555556 1x5:0.5555556 1x7:0.5555556 1x4:0.5555556 1x12:0.5555556 1x8:0.5555556 1x9:0.5555556 1x10:0.5555556 1x14:0.5555556 1x11:0.5555556 1x13:0.5555556 1x15:0.5555556 1x2:0.4641016
+worker 1 rounds=84 best_using_recursion=0.0000000000
+6x2:0.5555556 3x4:0.5555556 3x3:0.5555556 3x2:0.5555556 2x4:0.5555556 2x3:0.5555556 6x1:0.5555556 9x1:0.5555556 4x3:0.5555556 12x1:0.5555556 15x1:0.5555556 2x5:0.5555556 2x7:0.5555556 12x2:0.5555556 3x6:0.5555556 6x3:0.5555556 9x2:0.5555556 4x4:0.5555556 3x7:0.5555556 3x5:0.5555556 6x5:0.5555556 6x4:0.5555556 2x6:0.5555556 9x3:0.5555556 5x4:0.5555556 15x2:0.5555556 4x6:0.5555556 4x5:0.5555556 4x7:0.5474596 8x3:0.5457802 5x5:0.5339655 5x3:0.5339655 8x2:0.5335928 5x6:0.5308707 5x2:0.5297056 10x2:0.5288512 7x4:0.5260445 7x2:0.5255791 7x3:0.5238590 10x3:0.5215470 14x2:0.5211342 11x1:0.5206612 11x2:0.5206612 10x1:0.5100000 13x2:0.5056424 14x1:0.5051020 13x1:0.4970414 4x2:0.4925292 7x1:0.4897959 5x1:0.4800000 8x1:0.4687500
+final n=3 value=0.555555555556 excess=0.000e+00
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT f5755e4642cf

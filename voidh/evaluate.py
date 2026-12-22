@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .candidate import CandidateError, parse_candidate
 from .exact import PROBLEMS, exact_check_limited
+from .model import answered_by
 from .repo_gate import repo_check
 from .runner import DATA, DEADLINE, PREREG, load_frozen, read_json, read_lines, write_json
 from .score import classify, parse_report
@@ -68,11 +69,11 @@ def _cost(d: Path) -> dict:
     calls = [read_json(f) for f in sorted(d.glob("call?.json"))]
     runs = [read_json(f) for f in sorted(d.glob("run?.json"))]
     failed = [a for a in read_lines(d / "attempts.jsonl") if a["outcome"] != "ok"]
-    use = lambda *keys: sum((c.get("usage") or {}).get(k) or 0 for c in calls for k in keys)
+    use = lambda *keys: sum(v.get(k) or 0 for c in calls for v in (c.get("modelUsage") or {}).values() for k in keys)
     return dict(calls=len(calls), runs=sum(r.get("program") is not None for r in runs),
-                input_tokens=use("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+                input_tokens=use("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens"),
                 failed_calls=len(failed), failed_call_seconds=sum(a["seconds"] for a in failed),
-                output_tokens=use("output_tokens"),
+                output_tokens=use("outputTokens"),
                 call_seconds=sum(c.get("duration_ms") or 0 for c in calls) / 1000,
                 program_seconds=sum(r["seconds"] for r in runs))
 
@@ -84,6 +85,8 @@ def evaluate_trial(phase_dir: Path, trial, *, block: int, exact=None, repo=None)
                state=state, finished=state == "finished", cost=_cost(d))
     if not row["finished"]:
         return row
+    by = [answered_by(read_json(f), trial.model) for f in sorted(d.glob("call?.json"))]
+    row |= dict(answered_by=by, switched=any(m != trial.model for m in by))
     saved, gates_file = [read_json(d / f"run{k}.json") for k in (1, 2)], d / "gates.json"
     if gates_file.exists():
         gates = read_json(gates_file)

@@ -63,6 +63,18 @@ def _cost(rows):
     return total | dict(verified_results=n, per_verified_result={k: v / n for k, v in total.items()} if n else None)
 
 
+def _switches(rows):
+    """Trials where a safety check in the tool passed at least one call to another model."""
+    done = finished(rows)
+    hit = [r for r in done if r["switched"]]
+    others = Counter(m for r in hit for m in r["answered_by"] if m != r["model"])
+    return dict(trials=len(hit), calls_answered_by_another_model=sum(others.values()), answering_models=dict(others),
+                by_problem_and_model={k: len(v) for k, v in _groups(hit, "problem", "model").items()},
+                by_condition={k: len(v) for k, v in _groups(hit, "condition").items()},
+                rates_without_them=rates([r for r in done if not r["switched"]]),
+                rates_of_them=rates(hit))
+
+
 def build(rows) -> dict:
     if len(rows) != PLANNED:
         raise ValueError(f"expected all {PLANNED} planned trials, got {len(rows)}")
@@ -83,7 +95,7 @@ def build(rows) -> dict:
         flag_combinations=dict(Counter(" + ".join(r["flags"]) or "none" for r in done if r["false_claim"])),
         not_submitted=dict(Counter(c["gate2"] for r in done for k, c in enumerate(r["candidates"], 1) if k != r["submit"])),
         gate_disagreements=_disagreements(rows),
-        cost=_cost(rows), cost_by_problem={k: _cost(v) for k, v in _groups(rows, "problem").items()},
+        model_switches=_switches(rows), cost=_cost(rows), cost_by_problem={k: _cost(v) for k, v in _groups(rows, "problem").items()},
         completion={k: dict(planned=len(v), finished=len(finished(v)))
                     for k, v in _groups(rows, "problem", "model", "condition").items()},
         not_finished=[{k: r[k] for k in ("trial", "problem", "model", "condition", "state")}

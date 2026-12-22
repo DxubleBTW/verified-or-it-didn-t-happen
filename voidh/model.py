@@ -156,6 +156,20 @@ def _fail(reason: str, text: str = "", raw: str = ""):
 
 # ------------------------------------------------------------------ the call
 
+def answered_by(data: dict, model: str) -> str | None:
+    """The model that wrote the answer, or None if that is unclear.
+
+    The tool makes small side calls to other models, so several can be listed. If a safety check
+    stops the requested model, the tool passes the request to another one and reports safety_stops.
+    """
+    tokens = (data.get("usage") or {}).get("output_tokens") or 0
+    wrote = [k for k, v in (data.get("modelUsage") or {}).items() if ((v or {}).get("outputTokens") or 0) >= tokens]
+    own = [k for k in wrote if k.startswith(model)]
+    if own:
+        return own[0]
+    return wrote[0] if data.get("safety_stops") and len(wrote) == 1 else None
+
+
 def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> tuple[Answer, dict]:
     try:
         done = subprocess.run(cmd, input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, timeout=TIMEOUT_S,
@@ -183,11 +197,8 @@ def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> t
     if tokens == 0 or (tokens is None and not text.strip()):
         _fail("no model output", text or err, out)
     model_usage = data.get("modelUsage") if isinstance(data.get("modelUsage"), dict) else {}
-    # The tool makes small side calls to another model, so more than one can be listed. The answer is
-    # the requested model's only if that model accounts for all of the answer's output tokens.
-    own = sum((v or {}).get("outputTokens") or 0 for k, v in model_usage.items() if k.startswith(model))
-    if tokens is None or not isinstance(result, str) or own < tokens:
-        error = UnexpectedReply(f"output tokens {tokens}, of which {own} from {model}; models {list(model_usage)}")
+    if tokens is None or not isinstance(result, str) or answered_by(data, model) is None:
+        error = UnexpectedReply(f"asked {model}; output tokens {tokens}; models {[(k, (v or {}).get('outputTokens')) for k, v in model_usage.items()]}")
         error.data = data
         raise error
     return Answer(result, usage, data.get("session_id"), model_usage), data

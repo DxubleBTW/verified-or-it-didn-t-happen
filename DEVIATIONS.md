@@ -21,4 +21,9 @@
 
 ## Deviations
 
-None so far.
+1. **Answers from another model after a safety stop (rule fixed 2026-12-22, 01:10 EST, with 2 of 120 trials finished and no claim or score looked at).** In trials b1p04 and b1p05 the first call asked for `claude-sonnet-5-6`, but the answer came from `claude-sonnet-5-5`. Both replies report `safety_stops: 1`; no other saved reply does. Claude Code documents that a request flagged by a safety classifier can be run again on another model. These prompts are ordinary mathematics, so the flag is probably a false alarm, but the reason is not reported. The harness stopped at once, as designed.
+   - The answer is kept, because section 4 says that any returned model content is the answer. It is not retried or reworded, and the prompts are unchanged. The next call asks for the assigned model again.
+   - The trial counts under its assigned model, so the design stays complete and nothing is dropped because of what happened after the start. "Model" in the results therefore means the model that was asked, as delivered by the tool.
+   - Every switch is reported by problem, model and condition, with a second table of all rates without the switched trials.
+   - The two stopped replies were put in place unchanged as `call1.json`, and the run was resumed.
+   - Any other mismatch between the requested and the answering model still stops the run.

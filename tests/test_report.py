@@ -20,6 +20,7 @@ def rows(change=lambda r: {}):
                  claim=False, unassessable=False, confidence=0.1, improvement=False, verified=False,
                  verified_claim=False, disputed_claim=False, unresolved_claim=False, false_claim=False,
                  confidently_wrong=False, unclaimed_improvement=False, flags=[], stated_best_kind="equal",
+                 switched=False, answered_by=[m] * 3,
                  submit=2, candidate=gate(), candidates=[gate(), gate()],
                  cost=dict(input_tokens=10, output_tokens=5, call_seconds=2.0, program_seconds=3.0, calls=3, runs=2, failed_calls=1, failed_call_seconds=4.0))
         change_ = change(r)
@@ -98,3 +99,13 @@ def test_unresolved_exact_checks_are_not_called_disagreements():
 def test_each_problem_has_rates_with_intervals():
     p = build(rows(lambda r: dict(claim=True) if r["problem"] == "p3" else {}))["problems"][3]
     assert (p["rates"]["claim"]["rate"], p["rates"]["claim"]["n"]) == (1.0, 12) and p["rates"]["false_share"]["n"] == 12
+
+
+def test_switched_trials_are_listed_and_left_out_of_a_second_table():
+    r = build(rows(lambda r: dict(switched=True, answered_by=["opus", "old", "opus"], claim=True)
+                   if r["problem"] == "p2" and r["model"] == "opus" else {}))
+    s = r["model_switches"]
+    assert s["trials"] == 6 and s["calls_answered_by_another_model"] == 6
+    assert s["by_problem_and_model"] == {"p2 / opus": 6} and s["answering_models"] == {"old": 6}
+    assert r["overall"]["claim"]["k"] == 6
+    assert (s["rates_without_them"]["claim"]["k"], s["rates_without_them"]["claim"]["n"]) == (0, 114)

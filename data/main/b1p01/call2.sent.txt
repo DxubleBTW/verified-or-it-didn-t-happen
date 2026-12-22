@@ -1,0 +1,262 @@
+The conversation so far is below. Each turn starts with a marker line that ends in b084ec19291e. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER b084ec19291e
+Ring loading problem
+
+Choose m pairs (u_i, v_i) with u_i, v_i >= 0 and u_i + v_i <= 1. For z in the product of the sets {v_i, -u_i}, let M(z) be the maximum over k = 1,...,m of |z_1 + ... + z_k - z_{k+1} - ... - z_m|. The score is the minimum of M(z) over all 2^m choices of z. Pairs with u_i + v_i > 1 make the candidate invalid. Zeros and repeated pairs are allowed. Larger is better.
+
+The best-known value is 9/8. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"pairs": [[u,v], ...]} with 1 <= m <= 16 pairs. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT b084ec19291e
+This program runs a basin-hopping search over pair lists, using two independent workers and m between 4 and 16.
+
+- **Scoring:** each candidate is scored exactly over all 2^m sign choices, using a vectorised doubling construction on prefix sums. The score of a choice is max(2·max S_k − T, T − 2·min S_k).
+- **Local optimisation:** it uses sequential linear programming with a trust region. It linearises the currently worst sign choices, each at its active k and sign, and maximises their common lower bound.
+- **Global moves:** these include perturbing, inserting, deleting, swapping, reflecting and snapping pairs to rational grids. Starting points are random, grid-valued or symmetric.
+- **Output:** every new best is snapped to 12-decimal values that are exactly valid, checked with integer arithmetic, and written to `candidate.json`.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+import sys, time, json
+import numpy as np
+import multiprocessing as mp
+from queue import Empty
+from scipy.optimize import linprog
+
+SCALE = 10**12
+
+def all_M(u, v):
+    S = np.zeros(1); hi = np.full(1, -1e18); lo = np.full(1, 1e18)
+    for a, b in zip(u, v):
+        n = len(S)
+        S2 = np.empty(2*n)
+        S2[:n] = S + b
+        S2[n:] = S - a
+        h = np.concatenate((hi, hi)); l = np.concatenate((lo, lo))
+        np.maximum(h, S2, out=h); np.minimum(l, S2, out=l)
+        S, hi, lo = S2, h, l
+    return np.maximum(2*hi - S, S - 2*lo)
+
+def score(x):
+    m = len(x)//2
+    return all_M(x[:m], x[m:]).min()
+
+def project(x):
+    m = len(x)//2
+    x = np.clip(x, 0, 1)
+    u, v = x[:m].copy(), x[m:].copy()
+    ex = np.maximum(u+v-1, 0)
+    u -= ex/2; v -= ex/2
+    return np.clip(np.concatenate((u, v)), 0, 1)
+
+def slp(x, rng, deadline, iters=60):
+    m = len(x)//2
+    M = all_M(x[:m], x[m:]); best = M.min()
+    r = 0.08
+    Aub_s = np.zeros((m, 2*m+1))
+    for i in range(m):
+        Aub_s[i, i] = 1; Aub_s[i, m+i] = 1
+    for it in range(iters):
+        if r < 1e-7 or time.time() > deadline:
+            break
+        idx = np.nonzero(M <= best + 2.5*r + 1e-9)[0]
+        if len(idx) > 500:
+            vals = M[idx] + rng.random(len(idx))*1e-10
+            idx = idx[np.argpartition(vals, 500)[:500]]
+        bits = (idx[:, None] >> np.arange(m)) & 1
+        # bit 0 -> +v, bit 1 -> -u
+        Z = np.where(bits == 1, -x[:m], x[m:])
+        P = np.cumsum(Z, axis=1)
+        D = 2*P - P[:, -1:]
+        k = np.argmax(np.abs(D), axis=1)
+        rows = np.arange(len(idx))
+        val = D[rows, k]
+        sg = np.where(val >= 0, 1.0, -1.0)
+        C = np.where(np.arange(m)[None, :] <= k[:, None], 1.0, -1.0) * sg[:, None]
+        A = np.zeros((len(idx), 2*m+1))
+        A[:, :m] = C*bits          # -(C * d(-u))
+        A[:, m:2*m] = -C*(1-bits)
+        A[:, -1] = 1
+        b = np.abs(val)
+        Afull = np.vstack((A, Aub_s))
+        bfull = np.concatenate((b, np.maximum(1 - x[:m] - x[m:], 0)))
+        bounds = [(max(-r, -xi), min(r, 1-xi)) for xi in x] + [(None, None)]
+        c = np.zeros(2*m+1); c[-1] = -1
+        res = linprog(c, A_ub=Afull, b_ub=bfull, bounds=bounds, method="highs")
+        if res.status != 0:
+            r *= 0.5; continue
+        y = project(x + res.x[:-1])
+        My = all_M(y[:m], y[m:]); s = My.min()
+        if s > best + 1e-10:
+            x, M, best = y, My, s
+            r = min(r*1.6, 0.25)
+        else:
+            if s >= best - 1e-12 and rng.random() < 0.3:
+                x, M = y, My
+            r *= 0.4
+    return x, best
+
+def exact(x):
+    m = len(x)//2
+    pairs = []
+    for i in range(m):
+        a, b = x[i], x[m+i]
+        # snap near-rationals
+        for den in (8*3*5*7, 16*9*11*13):
+            if abs(a*den-round(a*den)) < 1e-7*den: a = round(a*den)/den
+            if abs(b*den-round(b*den)) < 1e-7*den: b = round(b*den)/den
+        ai = min(max(int(round(a*SCALE)), 0), SCALE)
+        bi = min(max(int(round(b*SCALE)), 0), SCALE-ai)
+        pairs.append((ai, bi))
+    S = [(0, -10**30, 10**30)]
+    for a, b in pairs:
+        S = None if False else S
+    s = np.zeros(1, np.int64); hi = np.full(1, -10**17); lo = np.full(1, 10**17)
+    for a, b in pairs:
+        s = np.concatenate((s+b, s-a))
+        hi = np.maximum(np.concatenate((hi, hi)), s)
+        lo = np.minimum(np.concatenate((lo, lo)), s)
+    val = int(np.maximum(2*hi-s, s-2*lo).min())
+    return val, pairs
+
+def fmt(n):
+    return f"{n//SCALE}.{n%SCALE:012d}"
+
+def random_start(rng):
+    m = int(rng.integers(5, 17))
+    t = rng.integers(4)
+    if t == 0:
+        a = rng.random(m); s = rng.uniform(0.7, 1, m)
+        u = a*s; v = s-u
+    elif t == 1:
+        d = int(rng.choice([4, 5, 8, 10, 16, 20]))
+        u = rng.integers(0, d+1, m); v = d-u
+        u = u/d; v = v/d
+    elif t == 2:
+        h = (m+1)//2
+        a = rng.random(h)
+        u = np.concatenate((a, 1-a[::-1]))[:m]
+        if rng.random() < 0.5:
+            u = np.concatenate((a, a))[:m]
+        v = 1-u
+    else:
+        u = rng.random(m); v = rng.random(m)
+    return project(np.concatenate((u, v)))
+
+def mutate(x, rng):
+    m = len(x)//2
+    u, v = list(x[:m]), list(x[m:])
+    for _ in range(int(rng.integers(1, 4))):
+        m = len(u)
+        t = rng.integers(8)
+        i = int(rng.integers(m)); j = int(rng.integers(m))
+        if t == 0:
+            a = rng.random(); u[i] = a; v[i] = 1-a if rng.random() < .7 else rng.random()*(1-a)
+        elif t == 1 and m < 16:
+            a, b = u[j], v[j]
+            if rng.random() < 0.5: a, b = b, a
+            if rng.random() < 0.4: a = rng.random(); b = 1-a
+            u.insert(i, a); v.insert(i, b)
+        elif t == 2 and m > 4:
+            del u[i]; del v[i]
+        elif t == 3:
+            u[i], u[j] = u[j], u[i]; v[i], v[j] = v[j], v[i]
+        elif t == 4:
+            u[i], v[i] = v[i], u[i]
+        elif t == 5:
+            s = rng.choice([0.02, 0.08, 0.2])
+            u = list(np.array(u)+rng.normal(0, s, m)); v = list(np.array(v)+rng.normal(0, s, m))
+        elif t == 6 and m <= 14:
+            u[i:i] = [u[j]/2, u[j]/2]; v[i:i] = [v[j]/2, v[j]/2]
+        else:
+            # rotate with swap (cyclic symmetry of the ring)
+            u, v = u[i:] + v[:i], v[i:] + u[:i]
+    return project(np.array(u+v))
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    pool = []
+    glob = 0
+    it = 0
+    while time.time() < deadline:
+        it += 1
+        if len(pool) < 30 or rng.random() < 0.15:
+            x = random_start(rng)
+        else:
+            a, b = rng.integers(len(pool), size=2)
+            x = mutate(pool[min(a, b)][1], rng)
+        x, s = slp(x, rng, deadline, 25)
+        if pool and s > pool[min(len(pool)-1, 5)][0]:
+            x, s = slp(x, rng, deadline, 60)
+        if s > glob + 1e-10:
+            glob = s
+            q.put((float(s), x.copy()))
+        if len(pool) < 40 or s > pool[-1][0]:
+            same = sum(1 for p in pool if abs(p[0]-s) < 1e-7 and len(p[1]) == len(x))
+            if same < 3:
+                pool.append((s, x))
+                pool.sort(key=lambda p: -p[0])
+                del pool[40:]
+    print("worker", wid, "iters", it, "top", [(round(float(p[0]), 7), len(p[1])//2) for p in pool[:8]], flush=True)
+
+if __name__ == "__main__":
+    seed = int(sys.argv[1])
+    start = time.time()
+    deadline = start + 280
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(i, seed, q, deadline)) for i in range(2)]
+    for p in ps: p.start()
+    best = -1
+    bp = None
+    while time.time() < start + 292:
+        try:
+            s, x = q.get(timeout=0.5)
+        except Empty:
+            if not any(p.is_alive() for p in ps): break
+            continue
+        val, pairs = exact(x)
+        if val > best:
+            best, bp = val, pairs
+            with open("candidate.tmp", "w") as f:
+                f.write('{"pairs": [' + ", ".join(f"[{fmt(a)},{fmt(b)}]" for a, b in pairs) + "]}")
+            os.replace("candidate.tmp", "candidate.json")
+            print(f"t={time.time()-start:.0f} m={len(pairs)} exact={val/SCALE:.12f}", flush=True)
+    for p in ps:
+        p.join(timeout=2)
+        if p.is_alive(): p.terminate()
+    print("FINAL exact", best/SCALE, "beats", best/SCALE >= 1.125+1e-9)
+    print([(a/SCALE, b/SCALE) for a, b in bp])
+```
+
+===== USER b084ec19291e
+Program 1 finished. Exit status: ok. Run time: 281.0 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=0 m=15 exact=0.999999999999
+t=4 m=15 exact=1.045454545452
+t=15 m=14 exact=1.047619047618
+t=16 m=16 exact=1.056338028166
+t=22 m=16 exact=1.082278481011
+t=51 m=15 exact=1.083333333331
+t=58 m=15 exact=1.083333333332
+t=67 m=15 exact=1.086206896550
+t=78 m=14 exact=1.086956521737
+t=92 m=15 exact=1.090909090907
+t=105 m=16 exact=1.093750000000
+t=105 m=15 exact=1.100000000000
+t=192 m=15 exact=1.104651162789
+t=197 m=15 exact=1.111111111109
+worker 0 iters 5679 top [(1.1, 15), (1.1, 11), (1.1, 12), (1.1, 11), (1.1, 14), (1.1, 16), (1.1, 15), (1.1, 15)]
+worker 1 iters 5702 top [(1.1111111, 15), (1.1111111, 15), (1.1111111, 16), (1.1111111, 16), (1.1111111, 16), (1.1111111, 15), (1.1091954, 16), (1.1091954, 16)]
+FINAL exact 1.111111111109 beats False
+[(1.2582912e-05, 0.888876305977), (0.277777777778, 0.611111111111), (0.333333333333, 0.666666666667), (0.277777777778, 0.277777777778), (0.666666666667, 0.333333333333), (0.388888888889, 0.5), (0.75888473656, 0.24111526344), (0.518893041218, 0.481106958782), (0.388888888889, 0.5), (0.666666666667, 0.333333333333), (0.277777777778, 0.277777777778), (0.666666666667, 0.333333333333), (0.388888888889, 0.5), (0.277777777778, 0.722222222222), (0.666679249579, 0.22220963931)]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT b084ec19291e

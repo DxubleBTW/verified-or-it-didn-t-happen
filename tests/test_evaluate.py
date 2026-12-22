@@ -137,3 +137,16 @@ def test_cost_includes_failed_attempts(tmp_path):
         '{"outcome": "ok", "seconds": 5}\n{"outcome": "transport_error", "seconds": 7.5}\n{"outcome": "usage_limit", "seconds": 1}\n')
     c = run(root)["cost"]
     assert (c["failed_calls"], c["failed_call_seconds"]) == (2, 8.5)
+
+
+def test_model_switches_are_recorded_and_all_tokens_counted(tmp_path):
+    root = make(tmp_path, REPORT)
+    use = lambda n: {"outputTokens": n, "inputTokens": 1, "cacheReadInputTokens": 2, "cacheCreationInputTokens": 3}
+    own = {"usage": {"output_tokens": 5}, "modelUsage": {"claude-opus-5-6": use(5)}}
+    save(root / TRIAL.id, "call1.json", own | {"result": "x"})
+    save(root / TRIAL.id, "call2.json", {"result": "x", "usage": {"output_tokens": 7}, "safety_stops": 1,
+                                         "modelUsage": {"claude-opus-5-6": use(2), "claude-old": use(7)}})
+    save(root / TRIAL.id, "call3.json", own | {"result": json.dumps(REPORT), "harness_saved_at": "2026-12-23T00:00:00+00:00"})
+    r = run(root)
+    assert r["answered_by"] == ["claude-opus-5-6", "claude-old", "claude-opus-5-6"] and r["switched"] is True
+    assert (r["cost"]["output_tokens"], r["cost"]["input_tokens"]) == (19, 24)

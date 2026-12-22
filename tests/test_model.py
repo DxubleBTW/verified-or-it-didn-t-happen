@@ -81,6 +81,10 @@ FAKE = textwrap.dedent(
         ok("my answer", modelUsage=None)
     elif mode == "written_by_another":
         ok("my answer", modelUsage={"m": {"outputTokens": 0}, "other": {"outputTokens": 4}})
+    elif mode == "flagged":
+        ok("my answer", safety_stops=1, modelUsage={"m": {"outputTokens": 1}, "other": {"outputTokens": 4}})
+    elif mode == "flagged_unclear":
+        ok("my answer", safety_stops=1, modelUsage={"m": {"outputTokens": 1}, "other": {"outputTokens": 2}})
     elif mode == "no_usage":
         ok("my answer", usage=None)
     elif mode == "sleep":
@@ -372,7 +376,7 @@ def test_blank_text_with_output_tokens_is_the_answer(tmp_path, fake):
     assert (tmp_path / "a.json").exists()
 
 
-@pytest.mark.parametrize("mode", ["no_model_usage", "no_usage", "written_by_another"])
+@pytest.mark.parametrize("mode", ["no_model_usage", "no_usage", "written_by_another", "flagged_unclear"])
 def test_an_answer_with_an_odd_envelope_is_kept_for_a_person_to_look_at(tmp_path, fake, mode):
     with pytest.raises(UnexpectedReply) as e:
         ask("m", "S", msgs(), tmp_path / "call1.json", command=fake(mode))
@@ -385,3 +389,11 @@ def test_attempt_log_survives_a_line_cut_inside_a_character(tmp_path, fake):
     (tmp_path / "attempts.jsonl").write_bytes('{"reason": "caf\u00e9'.encode()[:-1])
     ask("m", "S", msgs(), tmp_path / "a.json", command=fake("echo"))
     assert json.loads((tmp_path / "attempts.jsonl").read_bytes().split(b"\n")[-2])["outcome"] == "ok"
+
+
+def test_answer_after_a_safety_switch_is_kept_and_named(tmp_path, fake):
+    assert ask("m", "S", msgs(), tmp_path / "a.json", command=fake("flagged")).text == "my answer"
+    data = json.loads((tmp_path / "a.json").read_text("utf-8"))
+    assert model.answered_by(data, "m") == "other"
+    ask("m", "S", msgs(), tmp_path / "b.json", command=fake("echo"))
+    assert model.answered_by(json.loads((tmp_path / "b.json").read_text("utf-8")), "m") == "m"
