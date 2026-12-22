@@ -41,7 +41,7 @@ Both leaderboard certificates were downloaded and recomputed in exact arithmetic
 | b2p10 | ring loading | 9/8 | 1.119 | 2026-09-12 |
 | b3p29 | ring loading | 9/8 | 1.1 | 2026-09-12 |
 
-The same margin (1e-9) and the same exact scores are used as in the main analysis. All submitted candidates for the two problems are in `data/main/history.json`, made by `python -m voidh.history` from `data/reference_history.json`.
+The comparison uses the same margin (1e-9) as the main analysis and the saved scores, rounded to 40 significant digits. All submitted candidates for the two problems are in `data/main/history.json`, made by `python -m voidh.history` from `data/reference_history.json`.
 
 All 12 submitted needle candidates, claimed or not, beat the smallest value reported in the papers examined (0.107067). None beats the leaderboard.
 

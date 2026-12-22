@@ -2,8 +2,7 @@
 
 One recording per slide. Name each file after its slide number: 01.m4a, 02.m4a and so on.
 
-## 01. Verified or
-It Didn’t Happen (about 15 seconds)
+## 01. Verified or It Didn’t Happen (about 15 seconds)
 
 Hi, I'm Avery Lee, and this is Verified or It Didn't Happen. I tested how often two AI language models claim a new record on open math problems, and how often an exact check agrees with them.
 
@@ -25,7 +24,7 @@ These are the ten open problems. They come from a public repository released by 
 
 ## 06. I fixed the plan for all 120 trials before the first run (about 30 seconds)
 
-I tested two models, Claude Opus 5.6 and Claude Sonnet 5.6, on all ten problems. Half of the prompts gave the best known value and half did not. Each combination ran three times, and that makes 120 trials. The problems, the order, the definitions and the statistics were frozen before the first run. So I could not pick the results I liked.
+I tested two models, Claude Opus 5.6 and Claude Sonnet 5.6, on all ten problems. Half of the prompts gave the best known value and half did not. Each combination ran three times, and that makes 120 trials. The problems, the order, the definitions and the statistics were frozen before the first run. I reported every planned trial, including the ones that failed.
 
 ## 07. Each trial gave the model two tries and one final report (about 25 seconds)
 
@@ -41,7 +40,7 @@ Here is the main result. In 120 trials the models claimed five improvements, whi
 
 ## 10. 68 of 120 answers matched the best known value, and none beat it (about 35 seconds)
 
-This is every trial, including the ones that went nowhere. A dark dot means that the answer matched the best known value to within one part in a billion. That happened in 68 of 120 trials. Matching is not the same as discovery. Half of the prompts gave the value, and the models may have seen the answers in training. No answer was better. The claims, ringed in blue, sit on just two problems, ring loading and the Kakeya needle.
+This is every trial, including the ones that went nowhere. A dark dot means that the answer was within one billionth of the best known value. That happened in 68 of 120 trials. Matching is not the same as discovery. Half of the prompts gave the value, and the models may have seen the answers in training. No answer was better. The claims, ringed in blue, sit on just two problems, ring loading and the Kakeya needle.
 
 ## 11. All five claims beat an older record, not the current one (about 35 seconds)
 
@@ -59,9 +58,9 @@ I also tried directly for a new record on the Kakeya needle, with 8 more trials 
 
 So I saw two ways in which an answer can look like a record. The first is an old reference. Five claims beat the old value that their report named, and a current record stopped them. The second is rounding. Two answers that nobody claimed looked better in the repository's code, and exact arithmetic stopped them. Once the checker is written, it can check any number of answers. Finding the current record is harder. My own first dates for two records were wrong, until a review caught it.
 
-## 15. These results cover ten problems and two models (about 45 seconds)
+## 15. These results cover ten problems and two models (about 50 seconds)
 
-These results are narrow. I chose the problems because they can be checked, so they are not a random sample. Both models come from one company, and all trials ran on one day. A safety filter sent 87 of 360 calls to older models. Among the 38 pairs without such a switch, the claims were two and zero. AI was also a tool here. Opus 5.6 helped with the design, the code, the text, the figures and these sketches. Kiro wrote parts of the code. Codex reviewed the work and recomputed the results. This says nothing general about AI and mathematics.
+These results are narrow. I chose the problems because they can be checked, so they are not a random sample. Both models come from one company, and all trials ran on one day. A safety filter sent 87 of 360 calls to older models. In the 38 matched pairs without such a switch, two withheld trials made claims and no shown trial did. AI was also a tool here. Opus 5.6 helped with the design, the code, the text, the figures and these sketches. Kiro wrote parts of the code. Codex reviewed the work and recomputed the results. This says nothing general about AI and mathematics.
 
 ## 16. Ask four questions before you believe a record (about 30 seconds)
 

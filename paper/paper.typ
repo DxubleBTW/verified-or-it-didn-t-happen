@@ -225,7 +225,7 @@ The repository needs Python 3.12 and uv. No model is called. In order, these com
 
 #block(above: 8pt, below: 8pt, inset: 8pt, fill: rgb("#f2f3f6"), radius: 3pt, width: 100%, breakable: false)[
 #set par(justify: false, first-line-indent: 0em, leading: 0.55em)
-#show raw: set text(font: ("Consolas", "DejaVu Sans Mono"), size: 7.6pt)
+#show raw: set text(font: ("Consolas", "DejaVu Sans Mono"), size: 7.2pt)
 ```
 uv sync
 uv run pytest
@@ -235,8 +235,7 @@ uv run python -m voidh.history
 uv run python -m voidh.explore score
 uv run python figures/make.py
 uv run python figures/objects.py
-uv run --with typst --with pypdf \
-    python paper/build.py
+uv run --with typst --with pypdf python paper/build.py
 ```
 ]
 

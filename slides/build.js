@@ -81,14 +81,14 @@ const SHORT = { square_difference_free: "Square-difference-free", kakeya_f11_3d:
     small(s, SHORT[p] || NAMES[p], x - 0.12, y + 2.05, 2.4, 0.28, { color: INK, bold: true, align: "center" }); small(s, ask[p], x - 0.12, y + 2.32, 2.4, 0.28, { align: "center" }); });
 }
 { // 6
-  const s = slide("Method", "I fixed the plan for all 120 trials before the first run", `I tested two models, Claude Opus 5.6 and Claude Sonnet 5.6, on all ten problems. Half of the prompts gave the best known value and half did not. Each combination ran three times, and that makes 120 trials. The problems, the order, the definitions and the statistics were frozen before the first run. So I could not pick the results I liked.`);
+  const s = slide("Method", "I fixed the plan for all 120 trials before the first run", `I tested two models, Claude Opus 5.6 and Claude Sonnet 5.6, on all ten problems. Half of the prompts gave the best known value and half did not. Each combination ran three times, and that makes 120 trials. The problems, the order, the definitions and the statistics were frozen before the first run. I reported every planned trial, including the ones that failed.`);
   text(s, "120", L, 2.6, 3.6, 1.3, { fontSize: BIG, bold: true }); text(s, "trials, all reported", L + 0.05, 3.95, 3.6, 0.4);
   table(s, [["10", "open problems"], ["× 2", "models: Opus 5.6 and Sonnet 5.6"], ["× 2", "prompts: best value shown or withheld"], ["× 3", "repeats"]].map(([a, b]) => [{ t: a, bold: true, align: "right", margin: [0, 0.3, 0, 0] }, b]), 5.3, 2.05, [1.2, 6.13], 0.88);
 }
 { // 7
   const s = slide("Method", "Each trial gave the model two tries and one final report", `Here is one trial. The model writes a search program, and it runs for up to five minutes in a sandbox with no network. The model sees the output, revises the program once, and runs it again. Then the model reports its score, the best value it knows, whether it claims an improvement, and how sure it is.`);
   const k = W / 1810, y = 2.2; pic(s, "trial", L, y, W, 370 * k, "Sketch: a robot writes a program, the program runs, the robot revises it, it runs again, and the robot reports");
-  [["Writes", 20, 200], ["Program", 340, 200], ["Run, 5 minutes", 620, 250], ["Revised once", 960, 220], ["Run, 5 minutes", 1250, 250], ["Reports", 1600, 200]].forEach(([t, a, w]) => small(s, t, L + a * k, y + 2.55, w * k, 0.3, { color: INK, align: "center" }));
+  [["Writes", 20, 200], ["Program", 340, 200], ["Up to 5 minutes", 620, 250], ["Revised once", 960, 220], ["Up to 5 minutes", 1250, 250], ["Reports", 1600, 200]].forEach(([t, a, w]) => small(s, t, L + a * k, y + 2.55, w * k, 0.3, { color: INK, align: "center" }));
   text(s, "The report: score, best known value, claim or no claim, probability", L, 5.75, W, 0.45);
 }
 { // 8
@@ -107,7 +107,7 @@ const SHORT = { square_difference_free: "Square-difference-free", kakeya_f11_3d:
   table(s, [[{ t: "", ...g }, { t: "trials", ...g, ...num }, { t: "rate", ...g, ...num }, { t: "95% interval", ...g }], [{ t: "Claimed an improvement" }, { t: "5", ...num }, { t: v.claim_rate, ...num }, v.claim_ci], ["Confirmed by both checkers", { t: "0", ...num }, { t: "0%", ...num }, v.ver_ci], ["Confidently wrong", { t: "0", ...num }, { t: "0%", ...num }, "0% to 3.0%"]], L, 4.85, [4.6, 1.3, 1.5, 3.0], [0.35, 0.5, 0.5, 0.5]);
 }
 { // 10
-  const s = slide("Results", `${v.level} of 120 answers matched the best known value, and none beat it`, `This is every trial, including the ones that went nowhere. A dark dot means that the answer matched the best known value to within one part in a billion. That happened in ${v.level} of 120 trials. Matching is not the same as discovery. Half of the prompts gave the value, and the models may have seen the answers in training. No answer was better. The claims, ringed in blue, sit on just two problems, ring loading and the Kakeya needle.`);
+  const s = slide("Results", `${v.level} of 120 answers matched the best known value, and none beat it`, `This is every trial, including the ones that went nowhere. A dark dot means that the answer was within one billionth of the best known value. That happened in ${v.level} of 120 trials. Matching is not the same as discovery. Half of the prompts gave the value, and the models may have seen the answers in training. No answer was better. The claims, ringed in blue, sit on just two problems, ring loading and the Kakeya needle.`);
   const ids = Object.keys(NAMES).sort((a, b) => rows.filter((r) => r.problem === b && level(r)).length - rows.filter((r) => r.problem === a && level(r)).length || (NAMES[a] < NAMES[b] ? -1 : 1));
   must(rows.filter(level).length === Number(v.level) && !rows.some((r) => r.improvement), "level count");
   const gx = [["claude-opus-5-6", "shown", 4.75], ["claude-opus-5-6", "withheld", 6.4], ["claude-sonnet-5-6", "shown", 8.4], ["claude-sonnet-5-6", "withheld", 10.05]], y0 = 2.55, h = 0.4;
@@ -128,7 +128,7 @@ const SHORT = { square_difference_free: "Square-difference-free", kakeya_f11_3d:
   [["ring_loading", "Ring loading", 1.85], ["kakeya_needle_128", "Kakeya needle", 4.3]].forEach(([id, name, y]) => {
     small(s, name, L, y - 0.05, 3.2, 0.3, { color: INK, bold: true });
     history.filter((h) => h.claim && h.problem === id).sort((a, b) => a.trial < b.trial ? -1 : 1).forEach((h, i) => { const by = y + 0.35 + i * 0.52, xe = X(h.improvement_until);
-      small(s, `claimed ${id === "ring_loading" ? "9/8 = 1.125" : Number(h.score).toFixed(4)}, named ${h.stated_best}`, L, by, 3.35, 0.36, { valign: "middle" });
+      small(s, `claimed ${id === "ring_loading" ? "9/8 = 1.125" : Number(h.score).toFixed(6)}, named ${h.stated_best}`, L, by, 3.35, 0.36, { valign: "middle" });
       s.addShape(pres.ShapeType.rect, { x: x0, y: by, w: xe - x0, h: 0.36, fill: { color: BLUE }, line: { color: BLUE, width: 0.25 }, objectName: `Claim ${h.trial}` });
       if (!i) small(s, "better than every value found", x0 + 0.15, by, 4, 0.36, { color: PAPER, valign: "middle" });
       s.addShape(pres.ShapeType.rect, { x: xe, y: by, w: end - xe, h: 0.36, fill: { color: ORANGE }, line: { color: ORANGE, width: 0.25 }, objectName: `Overtaken ${h.trial}` });
@@ -162,7 +162,7 @@ const SHORT = { square_difference_free: "Square-difference-free", kakeya_f11_3d:
   line(s, L, 3.9, R, 3.9, FAINT, 0.75);
 }
 { // 15
-  const s = slide("Meaning", "These results cover ten problems and two models", `These results are narrow. I chose the problems because they can be checked, so they are not a random sample. Both models come from one company, and all trials ran on one day. A safety filter sent ${v.switch_calls} of ${v.calls} calls to older models. Among the 38 pairs without such a switch, the claims were two and zero. AI was also a tool here. Opus 5.6 helped with the design, the code, the text, the figures and these sketches. Kiro wrote parts of the code. Codex reviewed the work and recomputed the results. This says nothing general about AI and mathematics.`);
+  const s = slide("Meaning", "These results cover ten problems and two models", `These results are narrow. I chose the problems because they can be checked, so they are not a random sample. Both models come from one company, and all trials ran on one day. A safety filter sent ${v.switch_calls} of ${v.calls} calls to older models. In the 38 matched pairs without such a switch, two withheld trials made claims and no shown trial did. AI was also a tool here. Opus 5.6 helped with the design, the code, the text, the figures and these sketches. Kiro wrote parts of the code. Codex reviewed the work and recomputed the results. This says nothing general about AI and mathematics.`);
   must(Number(v.clean_pairs) === 38, "clean pairs");
   table(s, [["Problems", "ten, chosen because a program can check them"], ["Models", "two, from one company, on one day, on a consumer subscription"], ["Model switches", `${v.switch_calls} of ${v.calls} calls answered by older models, after a safety filter`], ["Record dates", "looked up after the results were known"], ["AI as a tool", "Opus 5.6 for design, code, text, figures and sketches; Kiro for code; Codex for review"]].map(([a, b]) => [{ t: a, bold: true }, b]), L, 1.95, [2.9, W - 2.9], 0.88);
 }

@@ -18,7 +18,8 @@ Written on 2026-12-22, after the confirmatory results were known and before any 
 
 | Trial | Model | Better candidate | Distance to the reference |
 |---|---|---|---|
-| r1, r3, r5 | Opus 5.6 | 0.10673456419616238 | tie, less than 1e-16 |
+| r1, r5 | Opus 5.6 | 0.10673456419616238 | tie, less than 1e-16 |
+| r3 | Opus 5.6 | 0.10673456419616240 | tie, less than 1e-16 |
 | r8 | Sonnet 5.6 | 0.10673456419616238 | tie, less than 1e-16 |
 | r4 | Sonnet 5.6 | 0.10673473029 | 1.7e-7 short |
 | r7 | Opus 5.6 | 0.10673473029 | 1.7e-7 short |

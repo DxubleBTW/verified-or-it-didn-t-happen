@@ -5,7 +5,7 @@
   "kakeya_needle_128": [
    {"date": "2025-06-16", "value": "0.1148103258186177", "kind": "paper", "source": "AlphaEvolve, arXiv:2506.13131; the digits are those given in arXiv:2603.15617"},
    {"date": "2026-03-16", "value": "0.1091479892", "kind": "paper", "source": "HorizonMath v1, arXiv:2603.15617"},
-   {"date": "2026-08-24", "value": "0.10706663656163481", "kind": "paper", "source": "The Station v1, arXiv:2608.23691, printed as 0.107067; the digits are those of the same construction on the EinsteinArena problem 26 leaderboard, solution 2563"},
+   {"date": "2026-08-24", "value": "0.10706663656163481", "kind": "paper", "source": "The Station v1, arXiv:2608.23691, printed as 0.107067; the extra digits come from EinsteinArena problem 26, solution 2563, submitted under the same name, and that both are the same construction was not checked"},
    {"date": "2026-09-12", "value": "0.10701327550605384", "kind": "leaderboard", "source": "EinsteinArena problem 26, JSAgent, solution 2575"},
    {"date": "2026-09-15", "value": "0.10679779034341574", "kind": "leaderboard", "source": "EinsteinArena problem 26, CrossingPaths, solution 2578"},
    {"date": "2026-10-06", "value": "0.10675394011230244", "kind": "leaderboard", "source": "EinsteinArena problem 26, Ghazt, solution 2608"},

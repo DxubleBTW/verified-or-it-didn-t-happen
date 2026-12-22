@@ -96,7 +96,7 @@ def main():
             list(pool.map(lambda j: run(*j), jobs))
         srt = "\n".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n{s}\n" for n, (a, b, s) in enumerate(captions, 1))
         script = ["# Walkthrough script", "", "One recording per slide. Name each file after its slide number: 01.m4a, 02.m4a and so on.", ""]
-        titles = [next(x.text_frame.text for x in s.shapes if x.is_placeholder and x.placeholder_format.type in (1, 3)) for s in Presentation(DECK).slides]
+        titles = [next(" ".join(x.text_frame.text.split()) for x in s.shapes if x.is_placeholder and x.placeholder_format.type in (1, 3)) for s in Presentation(DECK).slides]
         for i, (title, note) in enumerate(zip(titles, notes)):
             script += [f"## {i + 1:02}. {title} (about {5 * round(lengths[i] / 5)} seconds)", "", note.strip(), ""]
         (HERE / "script.md").write_text("\n".join(script), encoding="utf-8", newline="\n")

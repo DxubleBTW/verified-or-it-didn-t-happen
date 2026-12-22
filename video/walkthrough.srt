@@ -111,293 +111,293 @@ Each combination ran three times, and that makes 120 trials.
 The problems, the order, the definitions and the statistics were frozen before the first run.
 
 29
-00:02:23,231 --> 00:02:26,475
-So I could not pick the results I liked.
+00:02:23,231 --> 00:02:28,090
+I reported every planned trial, including the ones that failed.
 
 30
-00:02:27,233 --> 00:02:29,508
+00:02:28,833 --> 00:02:31,108
 Here is one trial.
 
 31
-00:02:29,558 --> 00:02:36,251
+00:02:31,158 --> 00:02:37,851
 The model writes a search program, and it runs for up to five minutes in a sandbox with no network.
 
 32
-00:02:36,301 --> 00:02:42,239
+00:02:37,901 --> 00:02:43,839
 The model sees the output, revises the program once, and runs it again.
 
 33
-00:02:42,289 --> 00:02:50,402
+00:02:43,889 --> 00:02:52,002
 Then the model reports its score, the best value it knows, whether it claims an improvement, and how sure it is.
 
 34
-00:02:51,167 --> 00:02:54,361
+00:02:52,767 --> 00:02:55,961
 No AI model judged any answer.
 
 35
-00:02:54,411 --> 00:03:00,814
+00:02:56,011 --> 00:03:02,414
 First, the repository's own code had to accept the answer and score it better than the record.
 
 36
-00:03:00,864 --> 00:03:07,417
+00:03:02,464 --> 00:03:09,017
 Then a second, separate checker read the submitted decimals exactly and required a small margin.
 
 37
-00:03:07,467 --> 00:03:17,550
+00:03:09,067 --> 00:03:19,150
 For the Kakeya needle, it computes the area covered by 128 triangles as an exact fraction, and counts every overlap just once.
 
 38
-00:03:17,600 --> 00:03:23,573
+00:03:19,200 --> 00:03:25,173
 For rigor, I followed the NeurIPS paper checklist and the IEEE structure.
 
 39
-00:03:23,623 --> 00:03:31,141
+00:03:25,223 --> 00:03:32,741
 I report 95 percent confidence intervals, and all prompts, answers and programs are public.
 
 40
-00:03:31,900 --> 00:03:34,299
+00:03:33,500 --> 00:03:35,899
 Here is the main result.
 
 41
-00:03:34,349 --> 00:03:41,367
+00:03:35,949 --> 00:03:42,967
 In 120 trials the models claimed five improvements, which is 4.2%.
 
 42
-00:03:41,417 --> 00:03:43,632
+00:03:43,017 --> 00:03:45,232
 None was confirmed.
 
 43
-00:03:43,682 --> 00:03:50,915
+00:03:45,282 --> 00:03:52,515
 With this many trials, the 95 percent interval for the confirmed rate runs from 0 to 3 percent.
 
 44
-00:03:50,965 --> 00:03:57,113
+00:03:52,565 --> 00:03:58,713
 All five claims came from Opus 5.6, when the best value was withheld.
 
 45
-00:03:57,163 --> 00:04:01,667
+00:03:58,763 --> 00:04:03,267
 That difference was not statistically significant after correction.
 
 46
-00:04:01,717 --> 00:04:08,195
+00:04:03,317 --> 00:04:09,795
 The five claims came with probabilities between 0.62 and 0.70.
 
 47
-00:04:08,245 --> 00:04:13,529
+00:04:09,845 --> 00:04:15,129
 My bar for confidently wrong was 0.8, so none counted.
 
 48
-00:04:14,267 --> 00:04:18,705
+00:04:15,867 --> 00:04:20,305
 This is every trial, including the ones that went nowhere.
 
 49
-00:04:18,755 --> 00:04:24,569
-A dark dot means that the answer matched the best known value to within one part in a billion.
+00:04:20,355 --> 00:04:25,484
+A dark dot means that the answer was within one billionth of the best known value.
 
 50
-00:04:24,619 --> 00:04:28,912
+00:04:25,534 --> 00:04:29,827
 That happened in 68 of 120 trials.
 
 51
-00:04:28,962 --> 00:04:32,196
+00:04:29,877 --> 00:04:33,111
 Matching is not the same as discovery.
 
 52
-00:04:32,246 --> 00:04:37,900
+00:04:33,161 --> 00:04:38,815
 Half of the prompts gave the value, and the models may have seen the answers in training.
 
 53
-00:04:37,950 --> 00:04:40,224
+00:04:38,865 --> 00:04:41,139
 No answer was better.
 
 54
-00:04:40,274 --> 00:04:47,297
+00:04:41,189 --> 00:04:48,212
 The claims, ringed in blue, sit on just two problems, ring loading and the Kakeya needle.
 
 55
-00:04:48,033 --> 00:04:50,747
+00:04:48,967 --> 00:04:51,681
 So why were the claims wrong?
 
 56
-00:04:50,797 --> 00:04:53,692
+00:04:51,731 --> 00:04:54,625
 The scores themselves were correct.
 
 57
-00:04:53,742 --> 00:04:56,871
+00:04:54,675 --> 00:04:57,804
 But each report named an older record.
 
 58
-00:04:56,921 --> 00:04:59,930
+00:04:57,854 --> 00:05:00,863
 I looked up when each record was set.
 
 59
-00:04:59,980 --> 00:05:06,438
+00:05:00,913 --> 00:05:07,371
 All five scores beat every value I could find until September or October 2026.
 
 60
-00:05:06,488 --> 00:05:12,116
+00:05:07,421 --> 00:05:13,050
 By the day of the test, newer leaderboard entries had matched or beaten all five.
 
 61
-00:05:12,166 --> 00:05:15,915
+00:05:13,100 --> 00:05:16,848
 I did this analysis after I saw the results.
 
 62
-00:05:15,965 --> 00:05:20,174
+00:05:16,898 --> 00:05:21,107
 It fits outdated knowledge, but it does not prove it.
 
 63
-00:05:20,933 --> 00:05:23,752
+00:05:21,867 --> 00:05:24,686
 The reports were open about this.
 
 64
-00:05:23,802 --> 00:05:29,311
+00:05:24,736 --> 00:05:30,244
 All five said that the record came from memory, and that a better one might exist.
 
 65
-00:05:29,361 --> 00:05:32,790
+00:05:30,294 --> 00:05:33,723
 Here is one of them, on ring loading.
 
 66
-00:05:32,840 --> 00:05:49,901
+00:05:33,773 --> 00:05:50,835
 The model claims an improvement with a probability of 0.7, and in the same report it writes this. "The best-known value is from memory and I could not check it, so a more recent result of 1.125 or higher may exist." It did exist.
 
 67
-00:05:49,951 --> 00:05:54,005
+00:05:50,885 --> 00:05:54,939
 Somebody who repeats only the claim loses that warning.
 
 68
-00:05:54,767 --> 00:06:01,270
+00:05:55,700 --> 00:06:02,203
 I also tried directly for a new record on the Kakeya needle, with 8 more trials and more time.
 
 69
-00:06:01,320 --> 00:06:05,764
+00:06:02,253 --> 00:06:06,697
 None beat the record, but two answers looked as if they had.
 
 70
-00:06:05,814 --> 00:06:08,653
+00:06:06,747 --> 00:06:09,586
 A smaller area is better here.
 
 71
-00:06:08,703 --> 00:06:11,192
+00:06:09,636 --> 00:06:12,126
 Look at the last digits.
 
 72
-00:06:11,242 --> 00:06:16,336
+00:06:12,176 --> 00:06:17,269
 Ordinary computer arithmetic gave this answer a smaller area than the record.
 
 73
-00:06:16,386 --> 00:06:21,089
+00:06:17,319 --> 00:06:22,023
 The exact check gives the true area, and it is slightly larger.
 
 74
-00:06:21,139 --> 00:06:28,068
+00:06:22,073 --> 00:06:29,001
 The gap is tiny, about two billionths of a billionth, and most of it is rounding in the published record.
 
 75
-00:06:28,118 --> 00:06:32,366
+00:06:29,051 --> 00:06:33,299
 But the answer also loses to the record's own triangles.
 
 76
-00:06:33,100 --> 00:06:37,419
+00:06:34,033 --> 00:06:38,352
 So I saw two ways in which an answer can look like a record.
 
 77
-00:06:37,469 --> 00:06:40,273
+00:06:38,402 --> 00:06:41,206
 The first is an old reference.
 
 78
-00:06:40,323 --> 00:06:46,426
+00:06:41,256 --> 00:06:47,360
 Five claims beat the old value that their report named, and a current record stopped them.
 
 79
-00:06:46,476 --> 00:06:48,816
+00:06:47,410 --> 00:06:49,749
 The second is rounding.
 
 80
-00:06:48,866 --> 00:06:55,964
+00:06:49,799 --> 00:06:56,897
 Two answers that nobody claimed looked better in the repository's code, and exact arithmetic stopped them.
 
 81
-00:06:56,014 --> 00:07:00,732
+00:06:56,947 --> 00:07:01,666
 Once the checker is written, it can check any number of answers.
 
 82
-00:07:00,782 --> 00:07:03,731
+00:07:01,716 --> 00:07:04,665
 Finding the current record is harder.
 
 83
-00:07:03,781 --> 00:07:09,000
+00:07:04,715 --> 00:07:09,933
 My own first dates for two records were wrong, until a review caught it.
 
 84
-00:07:09,733 --> 00:07:12,098
+00:07:10,667 --> 00:07:13,031
 These results are narrow.
 
 85
-00:07:12,148 --> 00:07:17,896
+00:07:13,081 --> 00:07:18,829
 I chose the problems because they can be checked, so they are not a random sample.
 
 86
-00:07:17,946 --> 00:07:23,099
+00:07:18,879 --> 00:07:24,033
 Both models come from one company, and all trials ran on one day.
 
 87
-00:07:23,149 --> 00:07:28,938
+00:07:24,083 --> 00:07:29,871
 A safety filter sent 87 of 360 calls to older models.
 
 88
-00:07:28,988 --> 00:07:34,512
-Among the 38 pairs without such a switch, the claims were two and zero.
+00:07:29,921 --> 00:07:37,264
+In the 38 matched pairs without such a switch, two withheld trials made claims and no shown trial did.
 
 89
-00:07:34,562 --> 00:07:37,336
+00:07:37,314 --> 00:07:40,088
 AI was also a tool here.
 
 90
-00:07:37,386 --> 00:07:43,994
+00:07:40,138 --> 00:07:46,747
 Opus 5.6 helped with the design, the code, the text, the figures and these sketches.
 
 91
-00:07:44,044 --> 00:07:46,693
+00:07:46,797 --> 00:07:49,446
 Kiro wrote parts of the code.
 
 92
-00:07:46,743 --> 00:07:50,647
+00:07:49,496 --> 00:07:53,400
 Codex reviewed the work and recomputed the results.
 
 93
-00:07:50,697 --> 00:07:54,761
+00:07:53,450 --> 00:07:57,514
 This says nothing general about AI and mathematics.
 
 94
-00:07:55,500 --> 00:08:00,304
+00:07:58,267 --> 00:08:03,070
 So before you believe a claimed record, ask four questions.
 
 95
-00:08:00,354 --> 00:08:02,803
+00:08:03,120 --> 00:08:05,570
 Which record does it beat?
 
 96
-00:08:02,853 --> 00:08:05,762
+00:08:05,620 --> 00:08:08,529
 When was that record last looked up?
 
 97
-00:08:05,812 --> 00:08:09,666
+00:08:08,579 --> 00:08:12,432
 Did an exact check confirm it, with a margin?
 
 98
-00:08:09,716 --> 00:08:12,820
+00:08:12,482 --> 00:08:15,586
 And how many attempts were there in total?
 
 99
-00:08:12,870 --> 00:08:17,398
+00:08:15,636 --> 00:08:20,165
 If you publish a record, put those four answers next to it.
 
 100
-00:08:17,448 --> 00:08:24,567
+00:08:20,215 --> 00:08:27,333
 The paper, the code and all 120 trials are public, so you can check my claims too.
 
 101
-00:08:24,617 --> 00:08:26,336
+00:08:27,383 --> 00:08:29,103
 Thank you.
