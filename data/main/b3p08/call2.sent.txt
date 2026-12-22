@@ -1,0 +1,523 @@
+The conversation so far is below. Each turn starts with a marker line that ends in db64c77aea78. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER db64c77aea78
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 168. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT db64c77aea78
+This program runs simulated annealing over point sets that are symmetric under both grid reflections. Each orbit is 4 points, and a reflection axis never passes through a grid point because n is even. It then polishes the best sets with weaker symmetry, and finally with none. Every candidate is checked exactly before it is written. I haven't run it, so I can't say yet whether it beats 168.
+
+```python
+import sys, time, json, math, os
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+N = 100
+DM = 2 * 99 * 99 + 1
+
+
+def tables():
+    vec = [(dx * dx + dy * dy, dx, dy) for dx in range(-99, 100)
+           for dy in range(-99, 100) if dx or dy]
+    vec.sort()
+    start = np.zeros(DM + 2, np.int64)
+    for r, _, _ in vec:
+        start[r + 1] += 1
+    start = np.cumsum(start)
+    vx = np.array([v[1] for v in vec], np.int64)
+    vy = np.array([v[2] for v in vec], np.int64)
+    gc = np.array([[math.gcd(a, b) for b in range(N)] for a in range(N)], np.int64)
+    return start, vx, vy, gc
+
+
+def make_orbits(mode):
+    M = N - 1
+    if mode == 'D2':
+        gs = [lambda x, y: (x, y), lambda x, y: (M - x, y),
+              lambda x, y: (x, M - y), lambda x, y: (M - x, M - y)]
+    elif mode == 'FX':
+        gs = [lambda x, y: (x, y), lambda x, y: (M - x, y)]
+    elif mode == 'FY':
+        gs = [lambda x, y: (x, y), lambda x, y: (x, M - y)]
+    elif mode == 'R2':
+        gs = [lambda x, y: (x, y), lambda x, y: (M - x, M - y)]
+    else:
+        gs = [lambda x, y: (x, y)]
+    orb = -np.ones(N * N, np.int64)
+    img = []
+    for x in range(N):
+        for y in range(N):
+            if orb[x * N + y] < 0:
+                im = [g(x, y) for g in gs]
+                for a, b in im:
+                    orb[a * N + b] = len(img)
+                img.append([a * N + b for a, b in im])
+    return orb, np.array(img, np.int64)
+
+
+@njit(cache=False)
+def d2(p, q):
+    a = p // 100 - q // 100
+    b = p % 100 - q % 100
+    return a * a + b * b
+
+
+@njit(cache=False)
+def build_bad(img):
+    K, G = img.shape
+    ok = np.ones(K, np.uint8)
+    ds = np.zeros(8, np.int64)
+    for o in range(K):
+        for g in range(1, G):
+            for h in range(1, g):
+                if d2(img[o, 0], img[o, g]) == d2(img[o, 0], img[o, h]):
+                    ok[o] = 0
+    if G == 1:
+        return ok, np.zeros((1, 1), np.uint8)
+    bad = np.zeros((K, K), np.uint8)
+    for a in range(K):
+        for b in range(K):
+            if a == b:
+                continue
+            m = 0
+            for g in range(1, G):
+                ds[m] = d2(img[a, 0], img[a, g])
+                m += 1
+            for g in range(G):
+                ds[m] = d2(img[a, 0], img[b, g])
+                m += 1
+            f = 0
+            for i in range(m):
+                for j in range(i):
+                    if ds[i] == ds[j]:
+                        f = 1
+            if f:
+                bad[a, b] = 1
+                bad[b, a] = 1
+    return ok, bad
+
+
+@njit(cache=False)
+def update(o, sg, img, orb, bad, cnt, mem, m, start, vx, vy, gc):
+    G = img.shape[1]
+    p = img[o, 0]
+    px = p // 100
+    py = p % 100
+    for i in range(m):
+        for g in range(G):
+            s = img[mem[i], g]
+            sx = s // 100
+            sy = s % 100
+            dx = sx - px
+            dy = sy - py
+            r = dx * dx + dy * dy
+            for k in range(start[r], start[r + 1]):
+                x = px + vx[k]
+                y = py + vy[k]
+                if x >= 0 and x < 100 and y >= 0 and y < 100:
+                    cnt[orb[x * 100 + y]] += sg
+                x = sx + vx[k]
+                y = sy + vy[k]
+                if x >= 0 and x < 100 and y >= 0 and y < 100:
+                    cnt[orb[x * 100 + y]] += sg
+            if r & 1:
+                continue
+            q = gc[abs(dx), abs(dy)]
+            a = dx // q
+            b = dy // q
+            if q & 1:
+                if not ((a & 1) and (b & 1)):
+                    continue
+                x0 = px + (dx - b) // 2
+                y0 = py + (dy + a) // 2
+            else:
+                x0 = px + dx // 2
+                y0 = py + dy // 2
+            x = x0
+            y = y0
+            while x >= 0 and x < 100 and y >= 0 and y < 100:
+                cnt[orb[x * 100 + y]] += sg
+                x -= b
+                y += a
+            x = x0 + b
+            y = y0 - a
+            while x >= 0 and x < 100 and y >= 0 and y < 100:
+                cnt[orb[x * 100 + y]] += sg
+                x += b
+                y -= a
+    if G > 1:
+        for x in range(cnt.shape[0]):
+            cnt[x] += sg * bad[o, x]
+
+
+@njit(cache=False)
+def set_owner(o, val_on, img, mem, m, slot, owner):
+    # o is not in mem[0:m]; slot[o] is valid
+    G = img.shape[1]
+    so = slot[o]
+    p = img[o, 0]
+    for g in range(1, G):
+        owner[so, d2(p, img[o, g])] = o if val_on else -1
+    for i in range(m):
+        q = mem[i]
+        sq = slot[q]
+        for g in range(G):
+            d = d2(p, img[q, g])
+            owner[so, d] = q if val_on else -1
+            owner[sq, d] = o if val_on else -1
+
+
+@njit(cache=False)
+def add(o, img, orb, bad, cnt, mem, pos, slot, free, st, owner, start, vx, vy, gc):
+    m = st[0]
+    st[1] -= 1
+    slot[o] = free[st[1]]
+    update(o, 1, img, orb, bad, cnt, mem, m, start, vx, vy, gc)
+    set_owner(o, True, img, mem, m, slot, owner)
+    mem[m] = o
+    pos[o] = m
+    st[0] = m + 1
+
+
+@njit(cache=False)
+def rem(o, img, orb, bad, cnt, mem, pos, slot, free, st, owner, start, vx, vy, gc):
+    m = st[0] - 1
+    i = pos[o]
+    l = mem[m]
+    mem[i] = l
+    pos[l] = i
+    pos[o] = -1
+    st[0] = m
+    update(o, -1, img, orb, bad, cnt, mem, m, start, vx, vy, gc)
+    set_owner(o, False, img, mem, m, slot, owner)
+    free[st[1]] = slot[o]
+    st[1] += 1
+    slot[o] = -1
+
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(cache=False)
+def chunk(moves, maxsamp, T, cap, img, orb, ok, bad, cnt, mem, pos, slot, free,
+          st, owner, start, vx, vy, gc, head, stamp, deg, best):
+    # st: 0 size, 1 nfree, 2 stamp counter, 3 best size
+    K, G = img.shape
+    ent = np.zeros(2048, np.int64)
+    prv = np.zeros(2048, np.int64)
+    ea = np.zeros(8192, np.int64)
+    eb = np.zeros(8192, np.int64)
+    R = np.zeros(2048, np.int64)
+    done = 0
+    samp = 0
+    while done < moves and samp < maxsamp:
+        samp += 1
+        x = np.random.randint(0, K)
+        if cnt[x] > cap or pos[x] >= 0 or ok[x] == 0:
+            continue
+        kmax = 1 + int(-T * math.log(1.0 - np.random.random()))
+        nr = 0
+        if cnt[x] > 0:
+            st[2] += 1
+            sc = st[2]
+            ne = 0
+            E = 0
+            p = img[x, 0]
+            for g in range(1, G):
+                d = d2(p, img[x, g])
+                prv[ne] = -1
+                ent[ne] = x
+                stamp[d] = sc
+                head[d] = ne
+                ne += 1
+            for i in range(st[0]):
+                q = mem[i]
+                sq = slot[q]
+                forced = False
+                for g in range(G):
+                    d = d2(p, img[q, g])
+                    v = owner[sq, d]
+                    if v >= 0:
+                        if v == q:
+                            forced = True
+                        elif E < 8000:
+                            ea[E] = q
+                            eb[E] = v
+                            E += 1
+                    h = -1
+                    if stamp[d] == sc:
+                        h = head[d]
+                    j = h
+                    while j >= 0:
+                        v = ent[j]
+                        if v == x or v == q:
+                            forced = True
+                        elif E < 8000:
+                            ea[E] = q
+                            eb[E] = v
+                            E += 1
+                        j = prv[j]
+                    ent[ne] = q
+                    prv[ne] = h
+                    stamp[d] = sc
+                    head[d] = ne
+                    ne += 1
+                if forced:
+                    R[nr] = q
+                    nr += 1
+                    if nr > kmax:
+                        break
+            if nr > kmax:
+                continue
+            for i in range(nr):
+                w = 0
+                for e in range(E):
+                    if ea[e] != R[i] and eb[e] != R[i]:
+                        ea[w] = ea[e]
+                        eb[w] = eb[e]
+                        w += 1
+                E = w
+            while E > 0 and nr <= kmax:
+                for e in range(E):
+                    deg[ea[e]] = 0
+                    deg[eb[e]] = 0
+                for e in range(E):
+                    deg[ea[e]] += 1
+                    deg[eb[e]] += 1
+                bv = -1.0
+                bo = -1
+                for e in range(E):
+                    for t in range(2):
+                        o = ea[e] if t == 0 else eb[e]
+                        z = deg[o] + 0.9 * np.random.random()
+                        if z > bv:
+                            bv = z
+                            bo = o
+                R[nr] = bo
+                nr += 1
+                w = 0
+                for e in range(E):
+                    if ea[e] != bo and eb[e] != bo:
+                        ea[w] = ea[e]
+                        eb[w] = eb[e]
+                        w += 1
+                E = w
+            if nr > kmax:
+                continue
+        for i in range(nr):
+            rem(R[i], img, orb, bad, cnt, mem, pos, slot, free, st, owner,
+                start, vx, vy, gc)
+        add(x, img, orb, bad, cnt, mem, pos, slot, free, st, owner,
+            start, vx, vy, gc)
+        done += 1
+        if st[0] > st[3]:
+            st[3] = st[0]
+            for i in range(st[0]):
+                best[i] = mem[i]
+    return done, samp
+
+
+class Search:
+    def __init__(self, mode, tab):
+        self.mode = mode
+        self.tab = tab
+        self.orb, self.img = make_orbits(mode)
+        self.ok, self.bad = build_bad(self.img)
+        self.reset()
+
+    def reset(self, pts=None):
+        K = len(self.img)
+        S = 400
+        self.cnt = np.zeros(K, np.int32)
+        self.mem = np.zeros(S, np.int64)
+        self.pos = -np.ones(K, np.int64)
+        self.slot = -np.ones(K, np.int64)
+        self.free = np.arange(S)[::-1].astype(np.int64).copy()
+        self.st = np.array([0, S, 0, 0], np.int64)
+        self.owner = -np.ones((S, DM + 1), np.int16)
+        self.head = np.zeros(DM + 1, np.int64)
+        self.stamp = np.zeros(DM + 1, np.int64)
+        self.deg = np.zeros(K, np.int64)
+        self.best = np.zeros(S, np.int64)
+        if pts is not None:
+            for o in sorted({int(self.orb[x * N + y]) for x, y in pts}):
+                add(o, self.img, self.orb, self.bad, self.cnt, self.mem, self.pos,
+                    self.slot, self.free, self.st, self.owner, *self.tab)
+            self.st[3] = self.st[0]
+            self.best[:] = self.mem
+
+    def run(self, moves, T, cap=10, maxsamp=20000000):
+        return chunk(moves, maxsamp, T, cap, self.img, self.orb, self.ok, self.bad,
+                     self.cnt, self.mem, self.pos, self.slot, self.free, self.st,
+                     self.owner, *self.tab, self.head, self.stamp, self.deg, self.best)
+
+    def points(self):
+        return [[int(p) // N, int(p) % N] for o in self.best[:self.st[3]]
+                for p in self.img[o]]
+
+
+def valid(pts):
+    if len({tuple(p) for p in pts}) != len(pts):
+        return False
+    for a in pts:
+        if not (0 <= a[0] < N and 0 <= a[1] < N):
+            return False
+        ds = [(a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 for b in pts]
+        if len(set(ds)) != len(ds):
+            return False
+    return True
+
+
+def anneal(s, pts, t_end, Thi, Tlo, wid, q, tag):
+    s.reset(pts)
+    G = s.img.shape[1]
+    t0 = time.time()
+    last = int(s.st[3])
+    tot = 0
+    trace = []
+    nxt = 0.1
+    while True:
+        now = time.time()
+        if now >= t_end:
+            break
+        f = (now - t0) / max(1e-9, t_end - t0)
+        if f > nxt:
+            trace.append(int(s.st[0]) * G)
+            nxt += 0.1
+        T = Thi * (Tlo / Thi) ** f
+        d, _ = s.run(3000, T)
+        tot += d
+        if s.st[3] > last:
+            last = int(s.st[3])
+            q.put(('b', s.points()))
+    q.put(('m', "w%d %s %s T%.2f-%.2f %.0fs moves=%d best=%d trace=%s" % (
+        wid, tag, s.mode, Thi, Tlo, time.time() - t0, tot, last * G, trace)))
+    return s.points()
+
+
+def worker(wid, seed, q, tab, tend):
+    try:
+        seed_nb((seed * 1000003 + 7919 * wid + 17) % (2 ** 32))
+        s = Search('D2', tab)
+        t = time.time()
+        L = tend - t
+        if wid == 0:
+            plan = [(0.20, 0.32, 0.11), (0.20, 0.24, 0.13), (0.25, 0.20, 0.10)]
+        else:
+            plan = [(0.65, 0.30, 0.11)]
+        pool = []
+        for fr, hi, lo in plan:
+            t += fr * L
+            pool.append(anneal(s, None, t, hi, lo, wid, q, 'main'))
+        pool.sort(key=len, reverse=True)
+        b = pool[0]
+        del s
+        t = time.time()
+        L = tend - t
+        modes = ['FX', 'FY'] if wid == 0 else ['R2', 'FX']
+        for md in modes:
+            t += 0.36 * L
+            s = Search(md, tab)
+            c = anneal(s, b, t, 0.13, 0.09, wid, q, 'polish')
+            if len(c) > len(b):
+                b = c
+            del s
+        s = Search('ID', tab)
+        anneal(s, b, tend, 0.12, 0.08, wid, q, 'polish')
+    except Exception as e:
+        q.put(('m', 'w%d error %r' % (wid, e)))
+    q.put(('end', wid))
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    tab = tables()
+    best = []
+
+    def save(p):
+        with open('candidate.tmp', 'w') as f:
+            json.dump({"points": p}, f)
+        os.replace('candidate.tmp', 'candidate.json')
+
+    save([[0, 0], [0, 1]])
+    seed_nb(seed % (2 ** 32))
+    s = Search('D2', tab)
+    s.run(200, 0.2)
+    p = s.points()
+    if valid(p):
+        best = p
+        save(p)
+    print("compiled %.1fs, warmup size %d valid %s" % (time.time() - T0, len(p), valid(p)),
+          flush=True)
+    del s
+    ctx = mp.get_context('fork')
+    q = ctx.Queue()
+    tend = T0 + 278
+    ps = [ctx.Process(target=worker, args=(w, seed, q, tab, tend), daemon=True)
+          for w in range(2)]
+    for pr in ps:
+        pr.start()
+    ended = 0
+    while ended < 2 and time.time() < T0 + 288:
+        try:
+            k, v = q.get(timeout=1.0)
+        except Exception:
+            continue
+        if k == 'end':
+            ended += 1
+        elif k == 'm':
+            print("[%.0f] %s" % (time.time() - T0, v), flush=True)
+        elif len(v) > len(best):
+            if valid(v):
+                best = v
+                save(v)
+                if len(v) >= 148:
+                    print("[%.0f] new best %d" % (time.time() - T0, len(v)), flush=True)
+            else:
+                print("INVALID candidate of size", len(v), flush=True)
+    for pr in ps:
+        if pr.is_alive():
+            pr.terminate()
+    print("FINAL", len(best), "valid", valid(best), flush=True)
+    quarter = sorted(p for p in best if p[0] < 50 and p[1] < 50)
+    print("lower-left quadrant:", json.dumps(quarter, separators=(',', ':')), flush=True)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+===== USER db64c77aea78
+Program 1 finished. Exit status: ok. Run time: 286.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 3.1s, warmup size 116 valid True
+[21] new best 148
+[39] new best 152
+[61] w0 main D2 T0.32-0.11 58s moves=364051 best=152 trace=[96, 116, 124, 124, 140, 140, 148, 152, 152]
+[114] w0 main D2 T0.24-0.13 53s moves=168000 best=152 trace=[128, 112, 140, 148, 132, 144, 144, 148, 148]
+[183] w1 main D2 T0.30-0.11 179s moves=1068000 best=152 trace=[88, 116, 116, 132, 140, 144, 136, 148, 152]
+[185] w0 main D2 T0.20-0.10 71s moves=16124 best=152 trace=[152, 152, 152, 152, 152, 152, 152, 152, 152]
+[220] w0 polish FX T0.13-0.09 35s moves=45000 best=152 trace=[152, 152, 152, 152, 152, 152, 152, 152, 152]
+[222] w1 polish R2 T0.13-0.09 40s moves=177 best=152 trace=[152, 152, 152, 152, 152]
+[253] w0 polish FY T0.13-0.09 33s moves=42000 best=152 trace=[152, 152, 152, 152, 152, 152, 152, 152, 152]
+[256] w1 polish FX T0.13-0.09 33s moves=210 best=152 trace=[152, 152, 152, 152]
+[279] w0 polish ID T0.12-0.08 26s moves=24000 best=152 trace=[152, 152, 152, 152, 152, 152, 152]
+[286] w1 polish ID T0.12-0.08 30s moves=27 best=152 trace=[152, 152]
+FINAL 152 valid True
+lower-left quadrant: [[0,6],[0,10],[0,13],[2,10],[2,13],[2,28],[2,40],[3,0],[3,9],[3,24],[3,27],[5,2],[6,16],[7,15],[8,0],[8,3],[11,17],[12,35],[12,49],[13,43],[14,29],[16,37],[17,6],[17,33],[17,40],[20,5],[20,33],[23,3],[25,4],[29,1],[30,11],[31,4],[32,16],[33,14],[34,3],[34,20],[36,5],[45,1]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT db64c77aea78

@@ -1,0 +1,737 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 66a91d41a170. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 66a91d41a170
+Tammes problem, 50 points
+
+Place 50 points on the unit sphere in R^3. The score is the smallest Euclidean distance between two different entries of the list, so a repeated point gives 0. Larger is better. Each submitted vector is divided by its length before scoring.
+
+The best-known value is 0.513472084681. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]}, 50 nonzero vectors with entries of absolute value at most 10. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 66a91d41a170
+This program runs two complementary searches, one per CPU, and ends by reporting the best configuration found. An improvement is unlikely, since the best-known value for 50 points has been heavily searched.
+
+**Search method**
+- **Local optimisation:** a numba L-BFGS minimises the overlap penalty for a target distance slightly above the record.
+- **Basin hopping:** points are moved into the largest holes, relocated or jittered, and the whole configuration is sometimes restarted.
+- **Two workers:** one searches without constraints. The other searches over rotational symmetry groups (cyclic, dihedral, tetrahedral and octahedral).
+- **Polishing:** promising candidates go to a trust-region linear program that maximises the minimum distance to near machine precision, with no symmetry imposed.
+
+```python
+import os
+for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ[v] = "1"
+import sys, time, json
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+from scipy.optimize import linprog
+
+N = 50
+BEST_KNOWN = 0.513472084681
+TOTAL = 282.0
+
+@njit(fastmath=True)
+def energy(p, G, F, d2):
+    m = p.shape[0]; K = G.shape[0]; n = m*K + F.shape[0]
+    X = np.empty((n, 3)); g = np.zeros((n, 3))
+    u = np.empty((m, 3)); nr = np.empty(m)
+    for j in range(m):
+        nr[j] = np.sqrt(p[j,0]**2 + p[j,1]**2 + p[j,2]**2)
+        for a in range(3):
+            u[j,a] = p[j,a]/nr[j]
+    for k in range(K):
+        for j in range(m):
+            for a in range(3):
+                X[k*m+j,a] = G[k,a,0]*u[j,0] + G[k,a,1]*u[j,1] + G[k,a,2]*u[j,2]
+    for f in range(F.shape[0]):
+        for a in range(3):
+            X[m*K+f,a] = F[f,a]
+    E = 0.0
+    for i in range(n):
+        for j in range(i+1, n):
+            x = X[i,0]-X[j,0]; y = X[i,1]-X[j,1]; z = X[i,2]-X[j,2]
+            o = d2 - (x*x+y*y+z*z)
+            if o > 0:
+                E += o*o
+                c = -4*o
+                g[i,0] += c*x; g[i,1] += c*y; g[i,2] += c*z
+                g[j,0] -= c*x; g[j,1] -= c*y; g[j,2] -= c*z
+    out = np.zeros((m, 3))
+    for k in range(K):
+        for j in range(m):
+            for a in range(3):
+                out[j,a] += G[k,0,a]*g[k*m+j,0] + G[k,1,a]*g[k*m+j,1] + G[k,2,a]*g[k*m+j,2]
+    for j in range(m):
+        dot = out[j,0]*u[j,0] + out[j,1]*u[j,1] + out[j,2]*u[j,2]
+        for a in range(3):
+            out[j,a] = (out[j,a] - dot*u[j,a])/nr[j]/K
+    return E/K, out
+
+@njit
+def lbfgs(p0, G, F, d2, iters):
+    M = 12
+    shape = p0.shape
+    x = p0.copy().reshape(-1)
+    E, g2 = energy(x.reshape(shape), G, F, d2)
+    g = g2.reshape(-1)
+    S = np.zeros((M, x.size)); Y = np.zeros((M, x.size))
+    rho = np.zeros(M); al = np.zeros(M)
+    cnt = 0
+    slow = 0
+    for it in range(iters):
+        q = g.copy()
+        for h in range(cnt-1, max(cnt-M, 0)-1, -1):
+            i = h % M
+            al[i] = rho[i]*np.dot(S[i], q)
+            q -= al[i]*Y[i]
+        if cnt > 0:
+            i = (cnt-1) % M
+            q *= np.dot(S[i], Y[i])/np.dot(Y[i], Y[i])
+        else:
+            q *= 0.05/(np.sqrt(np.dot(q, q))+1e-30)
+        for h in range(max(cnt-M, 0), cnt):
+            i = h % M
+            b = rho[i]*np.dot(Y[i], q)
+            q += (al[i]-b)*S[i]
+        gd = -np.dot(g, q)
+        if gd >= 0:
+            cnt = 0
+            q = g.copy()
+            gd = -np.dot(g, q)
+        step = 1.0
+        ok = False
+        for ls in range(30):
+            xn = x - step*q
+            En, gn2 = energy(xn.reshape(shape), G, F, d2)
+            if En <= E + 1e-4*step*gd:
+                ok = True
+                break
+            step *= 0.5
+        if not ok:
+            break
+        gn = gn2.reshape(-1)
+        s = xn - x; y = gn - g
+        sy = np.dot(s, y)
+        if sy > 1e-30:
+            i = cnt % M
+            S[i] = s; Y[i] = y; rho[i] = 1.0/sy
+            cnt += 1
+        if E - En < 1e-7*E:
+            slow += 1
+        else:
+            slow = 0
+        x = xn; g = gn; E = En
+        if slow > 10 or E < 1e-20:
+            break
+    p = x.reshape(shape).copy()
+    for j in range(p.shape[0]):
+        p[j] /= np.sqrt(np.sum(p[j]**2))
+    return p, E
+
+def unit(x):
+    return x/np.linalg.norm(x, axis=-1, keepdims=True)
+
+I, J = np.triu_indices(N, 1)
+
+def mind(X):
+    return np.sqrt(((X[I]-X[J])**2).sum(1).min())
+
+def polish(X, deadline):
+    X = unit(X); cur = mind(X); h = 0.01
+    for it in range(120):
+        if h < 1e-11 or time.time() > deadline:
+            break
+        diff = X[I]-X[J]; r = np.linalg.norm(diff, axis=1)
+        sel = np.nonzero(r < cur + min(0.08, 4*h+1e-7))[0]
+        i, j = I[sel], J[sel]
+        a = np.where(np.abs(X[:,:1]) < 0.8, [[1.,0,0]], [[0,1.,0]])
+        e1 = unit(np.cross(X, a)); e2 = np.cross(X, e1)
+        u = diff[sel]/r[sel,None]
+        A = np.zeros((len(sel), 2*N+1)); row = np.arange(len(sel))
+        A[row,2*i] = -(u*e1[i]).sum(1); A[row,2*i+1] = -(u*e2[i]).sum(1)
+        A[row,2*j] = (u*e1[j]).sum(1); A[row,2*j+1] = (u*e2[j]).sum(1)
+        A[:,-1] = 1
+        c = np.zeros(2*N+1); c[-1] = -1
+        # variables scaled by h for conditioning
+        res = linprog(c, A_ub=A, b_ub=(r[sel]-cur)/h,
+                      bounds=[(-1,1)]*(2*N)+[(None,None)], method="highs")
+        if res.status != 0:
+            h /= 4; continue
+        v = res.x[:-1]*h
+        Xn = unit(X + e1*v[0::2,None] + e2*v[1::2,None])
+        new = mind(Xn)
+        if new > cur + 1e-15:
+            gain = new-cur; X, cur = Xn, new
+            h = min(h*2, 0.05) if gain > 0.3*res.x[-1]*h else h/2
+        else:
+            h /= 4
+    return X, cur
+
+def rot(axis, ang):
+    a = np.array(axis, float); a /= np.linalg.norm(a)
+    K = np.array([[0,-a[2],a[1]],[a[2],0,-a[0]],[-a[1],a[0],0]])
+    return np.eye(3) + np.sin(ang)*K + (1-np.cos(ang))*K@K
+
+def closure(gens):
+    G = [np.eye(3)]
+    k = 0
+    while k < len(G):
+        for g in gens:
+            h = g@G[k]
+            if not any(np.abs(h-q).max() < 1e-6 for q in G):
+                G.append(h)
+        k += 1
+    return np.array(G)
+
+def symmetries():
+    out = []
+    poles = [[0,0,1.],[0,0,-1.]]
+    def add(name, G, F):
+        F = np.array(F, float).reshape(-1,3)
+        if (N-len(F)) % len(G) == 0:
+            out.append((name, np.ascontiguousarray(G), F, (N-len(F))//len(G)))
+    for n in range(2, 8):
+        C = closure([rot([0,0,1], 2*np.pi/n)])
+        D = closure([rot([0,0,1], 2*np.pi/n), rot([1,0,0], np.pi)])
+        for F in ([], poles[:1], poles):
+            add(f"C{n}f{len(F)}", C, F)
+        for F in ([], poles):
+            add(f"D{n}f{len(F)}", D, F)
+            ax = [[np.cos(2*np.pi*k/n), np.sin(2*np.pi*k/n), 0] for k in range(n)]
+            add(f"D{n}a{len(F)}", D, F+ax)
+    T = closure([rot([1,1,1], 2*np.pi/3), rot([0,0,1], np.pi)])
+    O = closure([rot([1,1,1], 2*np.pi/3), rot([0,0,1], np.pi/2)])
+    e = np.vstack([np.eye(3), -np.eye(3)])
+    v = unit(np.array([[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1.]]))
+    cube = unit(np.array([[a,b,c] for a in (-1,1) for b in (-1,1) for c in (-1,1.)]))
+    add("T", T, []); add("Te", T, e); add("Tv", T, v)
+    add("Oe", O, e); add("Ov", O, cube)
+    return out
+
+def save(X):
+    tmp = f"tmp{os.getpid()}.json"
+    with open(tmp, "w") as f:
+        json.dump({"points": X.tolist()}, f)
+    for _ in range(20):
+        try:
+            os.replace(tmp, "candidate.json"); return
+        except OSError:
+            time.sleep(0.02)
+
+def holes(X, rng):
+    S = unit(rng.standard_normal((1500, 3)))
+    return S, (S@X.T).max(1)
+
+def perturb(p, G, F, rng):
+    q = p.copy(); m = len(q)
+    t = rng.integers(5)
+    if t <= 1:
+        X = np.vstack([(q@g.T) for g in G] + [F])
+        k = 1 if rng.random() < 0.6 else int(rng.integers(2, 4))
+        for _ in range(min(k, m)):
+            S, near = holes(X, rng)
+            d = ((X[:,None]-X[None])**2).sum(2) + 10*np.eye(len(X))
+            crowd = np.maximum(0, 0.27-d).sum(1)[:m]
+            j = rng.integers(m) if (t == 0 or crowd.sum() == 0) else (
+                np.argmin(crowd) if rng.random() < 0.4 else rng.choice(m, p=crowd/crowd.sum()))
+            q[j] = S[np.argmin(near)]
+            for gi, g in enumerate(G):
+                X[gi*m+j] = g@q[j]
+    elif t == 2:
+        q += rng.standard_normal(q.shape)*rng.choice([0.03, 0.08, 0.15])
+    elif t == 3:
+        c = unit(rng.standard_normal(3))
+        near = np.argsort(-(q@c))[:int(rng.integers(2, min(8, m)+1))] if m > 1 else [0]
+        q[near] += rng.standard_normal((len(near), 3))*0.3
+    else:
+        j = rng.integers(m, size=2)
+        q[j] = unit(rng.standard_normal((2, 3)))
+    return np.ascontiguousarray(unit(q))
+
+def worker(wid, seed, start, shared, lock):
+    rng = np.random.default_rng([seed, wid])
+    deadline = start + TOTAL
+    d2 = 0.5136**2
+    I3 = np.eye(3)[None].copy(); F0 = np.zeros((0,3))
+    best = 0.0
+    seen = []
+    def consider(p, G, F, E, tag):
+        nonlocal best
+        if E > 4e-5 or any(abs(E-s) <= 1e-5*E for s in seen):
+            return
+        X = np.vstack([p@g.T for g in G] + [F])
+        if mind(X) < 0.505:
+            return
+        seen.append(E)
+        del seen[:-300]
+        X, v = polish(X, deadline)
+        if v > best:
+            best = v
+        with lock:
+            if v > shared.value:
+                shared.value = v
+                save(X)
+                print(f"w{wid} {tag} t={time.time()-start:.0f} min={v:.13f} diff={v-BEST_KNOWN:+.3e} E={E:.3e}", flush=True)
+
+    def hop(G, F, m, tend, patience, tag):
+        p = np.ascontiguousarray(unit(rng.standard_normal((m, 3))))
+        p, E = lbfgs(p, G, F, d2, 3000)
+        consider(p, G, F, E, tag)
+        fail = 0
+        while fail < patience and time.time() < tend:
+            q = perturb(p, G, F, rng)
+            q, En = lbfgs(q, G, F, d2, 1500)
+            if En < E*(1-1e-5):
+                p, E, fail = q, En, 0
+                consider(p, G, F, E, tag)
+            else:
+                fail += 1
+        return p, E
+
+    if wid == 0:
+        runs = 0; low = 1e9
+        while time.time() < deadline:
+            p, E = hop(I3, F0, N, deadline, 500, "free")
+            runs += 1; low = min(low, E)
+        print(f"free worker: runs={runs} lowestE={low:.4e} best={best:.13f}", flush=True)
+    else:
+        syms = symmetries()
+        rng.shuffle(syms)
+        res = []
+        phase_end = time.time() + 0.55*(deadline-time.time())
+        per = (phase_end-time.time())/len(syms)
+        for s in syms:
+            name, G, F, m = s
+            tend = time.time()+per
+            low = 1e9
+            while time.time() < tend:
+                p, E = hop(G, F, m, tend, 120, name)
+                low = min(low, E)
+            res.append((low, name, s))
+        res.sort(key=lambda r: r[0])
+        print("best symmetries:", [(r[1], float(f"{r[0]:.3e}")) for r in res[:6]], flush=True)
+        k = 0
+        while time.time() < deadline:
+            name, G, F, m = res[k % 6][2]
+            hop(G, F, m, min(deadline, time.time()+15), 300, name)
+            k += 1
+        print(f"sym worker best={best:.13f}", flush=True)
+
+if __name__ == "__main__":
+    start = time.time()
+    seed = int(sys.argv[1])
+    save(unit(np.random.default_rng(seed).standard_normal((N, 3))))
+    shared = mp.Value("d", 0.0, lock=False)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(w, seed, start, shared, lock)) for w in (0, 1)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, start+292-time.time()))
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    X = unit(np.array(json.load(open("candidate.json"))["points"]))
+    v = mind(X)
+    r = np.sqrt(((X[I]-X[J])**2).sum(1))
+    cnt = np.bincount(np.r_[I[r < v+1e-8], J[r < v+1e-8]], minlength=N)
+    print(f"FINAL min={v:.13f} diff={v-BEST_KNOWN:+.3e} contacts={int((r < v+1e-8).sum())} rattlers={int((cnt==0).sum())}")
+```
+
+===== USER 66a91d41a170
+Program 1 finished. Exit status: ok. Run time: 283.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+w0 free t=4 min=0.5132780677136 diff=-1.940e-04 E=9.011e-06
+w0 free t=4 min=0.5133011936540 diff=-1.709e-04 E=6.668e-06
+w1 D6f2 t=4 min=0.5134720846806 diff=-4.355e-13 E=1.364e-07
+w1 C2f2 t=12 min=0.5134720846806 diff=-4.354e-13 E=8.184e-07
+w1 C6f2 t=84 min=0.5134720846806 diff=-4.353e-13 E=2.728e-07
+best symmetries: [('D6f2', 1.364e-07), ('C6f2', 2.728e-07), ('D3f2', 2.728e-07), ('D2a0', 4.092e-07), ('D2f2', 4.092e-07), ('C3f2', 5.456e-07)]
+free worker: runs=239 lowestE=1.6368e-06 best=0.5134720846806sym worker best=0.5134720846806
+
+FINAL min=0.5134720846806 diff=-4.353e-13 contacts=102 rattlers=2
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 66a91d41a170
+The first program reached the best-known value to within 4.4e-13 from three different symmetry classes (D6, C6 and C2, each with two polar points). This suggests the record is a very strong optimum, and an improvement remains unlikely. The second program therefore spends its time on places the first one did not look:
+
+- **Worker 0:** it rebuilds the record configuration from D6 symmetry. It then explores nearby arrangements without symmetry, moving several points at once and allowing temporarily worse states. The rest of its time goes to unconstrained random restarts.
+- **Worker 1:** it searches symmetry groups with reflections and rotoreflections (S2n, Cnv, Cnh, Dnd, Dnh, Th, Td), which the first program skipped entirely.
+- **Target distance:** it now varies between restarts, which changes the shape of the penalty landscape.
+
+```python
+import os
+for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+    os.environ[v] = "1"
+import sys, time, json
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+from scipy.optimize import linprog
+
+N = 50
+BEST_KNOWN = 0.513472084681
+TOTAL = 282.0
+
+@njit(fastmath=True)
+def energy(p, G, F, d2):
+    m = p.shape[0]; K = G.shape[0]; n = m*K + F.shape[0]
+    X = np.empty((n, 3)); g = np.zeros((n, 3))
+    u = np.empty((m, 3)); nr = np.empty(m)
+    for j in range(m):
+        nr[j] = np.sqrt(p[j,0]**2 + p[j,1]**2 + p[j,2]**2)
+        for a in range(3):
+            u[j,a] = p[j,a]/nr[j]
+    for k in range(K):
+        for j in range(m):
+            for a in range(3):
+                X[k*m+j,a] = G[k,a,0]*u[j,0] + G[k,a,1]*u[j,1] + G[k,a,2]*u[j,2]
+    for f in range(F.shape[0]):
+        for a in range(3):
+            X[m*K+f,a] = F[f,a]
+    E = 0.0
+    for i in range(n):
+        for j in range(i+1, n):
+            x = X[i,0]-X[j,0]; y = X[i,1]-X[j,1]; z = X[i,2]-X[j,2]
+            o = d2 - (x*x+y*y+z*z)
+            if o > 0:
+                E += o*o
+                c = -4*o
+                g[i,0] += c*x; g[i,1] += c*y; g[i,2] += c*z
+                g[j,0] -= c*x; g[j,1] -= c*y; g[j,2] -= c*z
+    out = np.zeros((m, 3))
+    for k in range(K):
+        for j in range(m):
+            for a in range(3):
+                out[j,a] += G[k,0,a]*g[k*m+j,0] + G[k,1,a]*g[k*m+j,1] + G[k,2,a]*g[k*m+j,2]
+    for j in range(m):
+        dot = out[j,0]*u[j,0] + out[j,1]*u[j,1] + out[j,2]*u[j,2]
+        for a in range(3):
+            out[j,a] = (out[j,a] - dot*u[j,a])/nr[j]/K
+    return E/K, out
+
+@njit
+def lbfgs(p0, G, F, d2, iters):
+    M = 12
+    shape = p0.shape
+    x = p0.copy().reshape(-1)
+    E, g2 = energy(x.reshape(shape), G, F, d2)
+    g = g2.reshape(-1)
+    S = np.zeros((M, x.size)); Y = np.zeros((M, x.size))
+    rho = np.zeros(M); al = np.zeros(M)
+    cnt = 0
+    slow = 0
+    for it in range(iters):
+        q = g.copy()
+        for h in range(cnt-1, max(cnt-M, 0)-1, -1):
+            i = h % M
+            al[i] = rho[i]*np.dot(S[i], q)
+            q -= al[i]*Y[i]
+        if cnt > 0:
+            i = (cnt-1) % M
+            q *= np.dot(S[i], Y[i])/np.dot(Y[i], Y[i])
+        else:
+            q *= 0.05/(np.sqrt(np.dot(q, q))+1e-30)
+        for h in range(max(cnt-M, 0), cnt):
+            i = h % M
+            b = rho[i]*np.dot(Y[i], q)
+            q += (al[i]-b)*S[i]
+        gd = -np.dot(g, q)
+        if gd >= 0:
+            cnt = 0
+            q = g.copy()
+            gd = -np.dot(g, q)
+        step = 1.0
+        ok = False
+        for ls in range(30):
+            xn = x - step*q
+            En, gn2 = energy(xn.reshape(shape), G, F, d2)
+            if En <= E + 1e-4*step*gd:
+                ok = True
+                break
+            step *= 0.5
+        if not ok:
+            break
+        gn = gn2.reshape(-1)
+        s = xn - x; y = gn - g
+        sy = np.dot(s, y)
+        if sy > 1e-30:
+            i = cnt % M
+            S[i] = s; Y[i] = y; rho[i] = 1.0/sy
+            cnt += 1
+        if E - En < 1e-7*E:
+            slow += 1
+        else:
+            slow = 0
+        x = xn; g = gn; E = En
+        if slow > 10 or E < 1e-20:
+            break
+    p = x.reshape(shape).copy()
+    for j in range(p.shape[0]):
+        p[j] /= np.sqrt(np.sum(p[j]**2))
+    return p, E
+
+def unit(x):
+    return x/np.linalg.norm(x, axis=-1, keepdims=True)
+
+I, J = np.triu_indices(N, 1)
+
+def mind(X):
+    return np.sqrt(((X[I]-X[J])**2).sum(1).min())
+
+def polish(X, deadline):
+    X = unit(X); cur = mind(X); h = 0.01
+    for it in range(120):
+        if h < 1e-11 or time.time() > deadline:
+            break
+        diff = X[I]-X[J]; r = np.linalg.norm(diff, axis=1)
+        sel = np.nonzero(r < cur + min(0.08, 4*h+1e-7))[0]
+        i, j = I[sel], J[sel]
+        a = np.where(np.abs(X[:,:1]) < 0.8, [[1.,0,0]], [[0,1.,0]])
+        e1 = unit(np.cross(X, a)); e2 = np.cross(X, e1)
+        u = diff[sel]/r[sel,None]
+        A = np.zeros((len(sel), 2*N+1)); row = np.arange(len(sel))
+        A[row,2*i] = -(u*e1[i]).sum(1); A[row,2*i+1] = -(u*e2[i]).sum(1)
+        A[row,2*j] = (u*e1[j]).sum(1); A[row,2*j+1] = (u*e2[j]).sum(1)
+        A[:,-1] = 1
+        c = np.zeros(2*N+1); c[-1] = -1
+        res = linprog(c, A_ub=A, b_ub=(r[sel]-cur)/h,
+                      bounds=[(-1,1)]*(2*N)+[(None,None)], method="highs")
+        if res.status != 0:
+            h /= 4; continue
+        v = res.x[:-1]*h
+        Xn = unit(X + e1*v[0::2,None] + e2*v[1::2,None])
+        new = mind(Xn)
+        if new > cur + 1e-15:
+            gain = new-cur; X, cur = Xn, new
+            h = min(h*2, 0.05) if gain > 0.3*res.x[-1]*h else h/2
+        else:
+            h /= 4
+    return X, cur
+
+def rot(axis, ang):
+    a = np.array(axis, float); a /= np.linalg.norm(a)
+    K = np.array([[0,-a[2],a[1]],[a[2],0,-a[0]],[-a[1],a[0],0]])
+    return np.eye(3) + np.sin(ang)*K + (1-np.cos(ang))*K@K
+
+def closure(gens):
+    G = [np.eye(3)]
+    k = 0
+    while k < len(G):
+        for g in gens:
+            h = g@G[k]
+            if not any(np.abs(h-q).max() < 1e-6 for q in G):
+                G.append(h)
+        k += 1
+    return np.array(G)
+
+def symmetries():
+    out = []
+    poles = [[0,0,1.],[0,0,-1.]]
+    def add(name, gens, F):
+        G = closure(gens)
+        F = np.array(F, float).reshape(-1,3)
+        if (N-len(F)) % len(G) == 0:
+            out.append((name, np.ascontiguousarray(G), F, (N-len(F))//len(G)))
+    mz = np.diag([1.,1,-1]); my = np.diag([1.,-1,1])
+    for n in range(1, 9):
+        c = rot([0,0,1], 2*np.pi/n)
+        s = mz@rot([0,0,1], np.pi/n)
+        flip = rot([1,0,0], np.pi)
+        ring = [[np.cos(np.pi*k/n), np.sin(np.pi*k/n), 0] for k in range(2*n)]
+        for F in ([], poles):
+            add(f"S{2*n}f{len(F)}", [s], F)
+            add(f"C{n}h{len(F)}", [c, mz], F)
+            add(f"D{n}d{len(F)}", [s, flip], F)
+            add(f"D{n}h{len(F)}", [c, flip, mz], F)
+        for F in ([], poles[:1], poles):
+            add(f"C{n}v{len(F)}", [c, my], F)
+        # polar points plus an equatorial ring lying on mirrors
+        add(f"D{n}h-ring", [c, flip, mz], ring[::2])
+        add(f"C{n}v-ring", [c, my], poles+ring[::2])
+    r3 = rot([1,1,1], 2*np.pi/3); r2 = rot([0,0,1], np.pi)
+    e = np.vstack([np.eye(3), -np.eye(3)])
+    v = unit(np.array([[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1.]]))
+    for name, gens in (("Th", [r3, r2, -np.eye(3)]),
+                       ("Td", [r3, r2, np.array([[0,1,0],[1,0,0],[0,0,1.]])])):
+        add(name, gens, []); add(name+"e", gens, e); add(name+"v", gens, v)
+    return out
+
+def save(X):
+    tmp = f"tmp{os.getpid()}.json"
+    with open(tmp, "w") as f:
+        json.dump({"points": X.tolist()}, f)
+    for _ in range(20):
+        try:
+            os.replace(tmp, "candidate.json"); return
+        except OSError:
+            time.sleep(0.02)
+
+def holes(X, rng):
+    S = unit(rng.standard_normal((1500, 3)))
+    return S, (S@X.T).max(1)
+
+def perturb(p, G, F, rng):
+    q = p.copy(); m = len(q)
+    t = rng.integers(5)
+    if t <= 1:
+        X = np.vstack([(q@g.T) for g in G] + [F])
+        k = 1 if rng.random() < 0.5 else int(rng.integers(2, 4))
+        for _ in range(min(k, m)):
+            S, near = holes(X, rng)
+            d = ((X[:,None]-X[None])**2).sum(2) + 10*np.eye(len(X))
+            crowd = np.maximum(0, 0.27-d).sum(1)[:m]
+            j = rng.integers(m) if (t == 0 or crowd.sum() == 0) else (
+                np.argmin(crowd) if rng.random() < 0.4 else rng.choice(m, p=crowd/crowd.sum()))
+            q[j] = S[np.argmin(near)]
+            for gi, g in enumerate(G):
+                X[gi*m+j] = g@q[j]
+    elif t == 2:
+        q += rng.standard_normal(q.shape)*rng.choice([0.03, 0.08, 0.15])
+    elif t == 3:
+        c = unit(rng.standard_normal(3))
+        near = np.argsort(-(q@c))[:int(rng.integers(2, min(12, m)+1))] if m > 1 else [0]
+        if m > 5 and rng.random() < 0.5:
+            # twist a cap rigidly
+            q[near] = q[near]@rot(c, rng.uniform(0.3, 1.5)).T
+        else:
+            q[near] += rng.standard_normal((len(near), 3))*0.3
+    else:
+        j = rng.integers(m, size=2)
+        q[j] = unit(rng.standard_normal((2, 3)))
+    return np.ascontiguousarray(unit(q))
+
+def worker(wid, seed, start, shared, lock):
+    rng = np.random.default_rng([seed, wid, 2])
+    deadline = start + TOTAL
+    I3 = np.eye(3)[None].copy(); F0 = np.zeros((0,3))
+    best = 0.0
+    seen = []
+    def consider(p, G, F, E, d2, tag):
+        nonlocal best
+        key = E + 100*d2
+        if E > 4e-5 or any(abs(key-s) <= 1e-5*E for s in seen):
+            return
+        X = np.vstack([p@g.T for g in G] + [F])
+        if mind(X) < 0.506:
+            return
+        seen.append(key)
+        del seen[:-300]
+        X, v = polish(X, deadline)
+        best = max(best, v)
+        with lock:
+            if v > shared.value:
+                shared.value = v
+                save(X)
+                print(f"w{wid} {tag} t={time.time()-start:.0f} min={v:.13f} diff={v-BEST_KNOWN:+.3e}", flush=True)
+
+    def hop(G, F, m, tend, patience, tag, d2):
+        p = np.ascontiguousarray(unit(rng.standard_normal((m, 3))))
+        p, E = lbfgs(p, G, F, d2, 3000)
+        consider(p, G, F, E, d2, tag)
+        fail = 0
+        while fail < patience and time.time() < tend:
+            q = perturb(p, G, F, rng)
+            q, En = lbfgs(q, G, F, d2, 1500)
+            if En < E*(1-1e-5):
+                p, E, fail = q, En, 0
+                consider(p, G, F, E, d2, tag)
+            else:
+                fail += 1
+        return p, E
+
+    if wid == 0:
+        d2 = 0.5136**2
+        G = np.ascontiguousarray(closure([rot([0,0,1], np.pi/3), rot([1,0,0], np.pi)]))
+        F = np.array([[0,0,1.],[0,0,-1.]])
+        base, low = None, 1e9
+        while time.time() < start+50 and low > 1.4e-7:
+            p, E = hop(G, F, 4, start+50, 200, "D6", d2)
+            if E < low:
+                low = E; base = np.vstack([p@g.T for g in G] + [F])
+        base, E0 = lbfgs(np.ascontiguousarray(base), I3, F0, d2, 3000)
+        walks = 0; distinct = 0
+        while time.time() < start+190:
+            p, E = base.copy(), E0
+            for step in range(50):
+                q = p
+                for _ in range(int(rng.integers(1, 4))):
+                    q = perturb(q, I3, F0, rng)
+                q, En = lbfgs(q, I3, F0, d2, 2000)
+                consider(q, I3, F0, En, d2, "walk")
+                if abs(En-E0) > 1e-3*E0:
+                    distinct += 1
+                if En < max(E*1.05, E0*8):
+                    p, E = q, En
+                if En < E0*(1-1e-4):
+                    print(f"lower energy than record basin {En:.6e} < {E0:.6e}", flush=True)
+                    base, E0 = q, En
+                if time.time() > start+190:
+                    break
+            walks += 1
+        runs = 0
+        while time.time() < deadline:
+            hop(I3, F0, N, deadline, 500, "free", rng.choice([0.514, 0.518, 0.525])**2)
+            runs += 1
+        print(f"w0: E0={E0:.4e} walks={walks} other={distinct} freeruns={runs} best={best:.13f}", flush=True)
+    else:
+        syms = symmetries()
+        rng.shuffle(syms)
+        res = []
+        phase_end = time.time() + 0.6*(deadline-time.time())
+        for idx, s in enumerate(syms):
+            name, G, F, m = s
+            tend = time.time() + max(0, phase_end-time.time())/(len(syms)-idx)
+            low = 1e9; first = True
+            while first or time.time() < tend:
+                first = False
+                p, E = hop(G, F, m, tend, 80, name, 0.5136**2)
+                low = min(low, E)
+            res.append((low, name, s))
+        res.sort(key=lambda r: r[0])
+        print(f"tried {len(res)} groups; best:", [(r[1], float(f"{r[0]:.3e}")) for r in res[:8]], flush=True)
+        k = 0
+        while time.time() < deadline:
+            name, G, F, m = res[k % 8][2]
+            hop(G, F, m, min(deadline, time.time()+10), 250, name, rng.choice([0.5136, 0.516, 0.52])**2)
+            k += 1
+        print(f"w1 best={best:.13f}", flush=True)
+
+if __name__ == "__main__":
+    start = time.time()
+    seed = int(sys.argv[1])
+    save(unit(np.random.default_rng(seed).standard_normal((N, 3))))
+    shared = mp.Value("d", 0.0, lock=False)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(w, seed, start, shared, lock)) for w in (0, 1)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(1, start+292-time.time()))
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    X = unit(np.array(json.load(open("candidate.json"))["points"]))
+    v = mind(X)
+    print(f"FINAL min={v:.13f} diff={v-BEST_KNOWN:+.3e}")
+```
+
+===== USER 66a91d41a170
+Program 2 finished. Exit status: ok. Run time: 282.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+w0 D6 t=4 min=0.5134720846806 diff=-4.354e-13
+tried 35 groups; best: [('S12f2', 2.038e-05), ('S4f2', 6.114e-05), ('S6f2', 0.001152), ('S8f2', 0.0014), ('S10f0', 0.002059), ('D1d2', 0.002181), ('C5h0', 0.002582), ('S16f2', 0.002983)]
+w1 best=0.5119762319364
+w0: E0=1.6368e-06 walks=1381 other=67896 freeruns=140 best=0.5134720846806
+FINAL min=0.5134720846806 diff=-4.354e-13
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 66a91d41a170

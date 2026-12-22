@@ -1,0 +1,450 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 8c294f3461ea. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 8c294f3461ea
+Tammes problem, 50 points
+
+Place 50 points on the unit sphere in R^3. The score is the smallest Euclidean distance between two different entries of the list, so a repeated point gives 0. Larger is better. Each submitted vector is divided by its length before scoring.
+
+The best-known value is 0.513472084681. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]}, 50 nonzero vectors with entries of absolute value at most 10. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 8c294f3461ea
+This program runs seeded basin hopping on both CPUs. Each hop minimises a soft-min energy with L-BFGS, and promising new structures are polished by sequential linear programming on the true minimum distance. It has not been run. The search is set to stop at about 275 seconds, and it saves the best candidate each time it improves. The output lists the best distinct optima and how often each was reached, so you can judge whether the search has saturated.
+
+```python
+import os
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMBA_NUM_THREADS"):
+    os.environ[_k] = "1"
+import sys, time, json, queue
+import multiprocessing as mp
+import numpy as np
+from numba import njit
+from scipy.optimize import linprog
+from scipy.sparse import csr_matrix
+
+T0 = time.time()
+N = 50
+BEST_KNOWN = 0.513472084681
+STOP = 272.0
+
+
+@njit(cache=False, fastmath=False)
+def fg(x, m, g):
+    n = x.shape[0]
+    dm = 1e9
+    for i in range(n):
+        for j in range(i):
+            d = ((x[i, 0]-x[j, 0])**2 + (x[i, 1]-x[j, 1])**2
+                 + (x[i, 2]-x[j, 2])**2)
+            if d < dm:
+                dm = d
+    if dm < 1e-14:
+        dm = 1e-14
+    cut = dm*np.exp(36.0/m)
+    g[:] = 0.0
+    s = 0.0
+    for i in range(n):
+        for j in range(i):
+            a = x[i, 0]-x[j, 0]
+            b = x[i, 1]-x[j, 1]
+            c = x[i, 2]-x[j, 2]
+            d = a*a+b*b+c*c
+            if d < cut:
+                if d < 1e-14:
+                    d = 1e-14
+                w = np.exp(-m*np.log(d/dm))
+                s += w
+                q = -2.0*w/d
+                g[i, 0] += q*a
+                g[i, 1] += q*b
+                g[i, 2] += q*c
+                g[j, 0] -= q*a
+                g[j, 1] -= q*b
+                g[j, 2] -= q*c
+    for i in range(n):
+        g[i] /= s
+        t = g[i, 0]*x[i, 0]+g[i, 1]*x[i, 1]+g[i, 2]*x[i, 2]
+        for k in range(3):
+            g[i, k] -= t*x[i, k]
+    return np.log(s)/m - np.log(dm)
+
+
+@njit(cache=False)
+def dot(a, b):
+    s = 0.0
+    for i in range(a.shape[0]):
+        for k in range(3):
+            s += a[i, k]*b[i, k]
+    return s
+
+
+@njit(cache=False)
+def lbfgs(x, m, maxit, ftol):
+    H = 10
+    n = x.shape[0]
+    S = np.zeros((H, n, 3))
+    Y = np.zeros((H, n, 3))
+    R = np.zeros(H)
+    al = np.zeros(H)
+    g = np.zeros((n, 3))
+    gn = np.zeros((n, 3))
+    xn = np.zeros((n, 3))
+    f = fg(x, m, g)
+    cnt = 0
+    small = 0
+    for it in range(maxit):
+        d = -g
+        k0 = min(cnt, H)
+        for q in range(k0):
+            i = (cnt-1-q) % H
+            al[i] = R[i]*dot(S[i], d)
+            d -= al[i]*Y[i]
+        if k0 > 0:
+            i = (cnt-1) % H
+            d *= 1.0/(R[i]*dot(Y[i], Y[i]))
+        for q in range(k0-1, -1, -1):
+            i = (cnt-1-q) % H
+            be = R[i]*dot(Y[i], d)
+            d += (al[i]-be)*S[i]
+        for i in range(n):
+            t = d[i, 0]*x[i, 0]+d[i, 1]*x[i, 1]+d[i, 2]*x[i, 2]
+            for k in range(3):
+                d[i, k] -= t*x[i, k]
+        sl = dot(d, g)
+        if sl >= 0:
+            d = -g
+            sl = -dot(g, g)
+            cnt = 0
+            k0 = 0
+        if sl > -1e-20:
+            break
+        mx = np.sqrt(np.max(np.abs(d))**2) + 1e-300
+        lim = 0.15
+        step = 1.0
+        if k0 == 0:
+            step = min(1.0, 0.3/m/mx)
+        if step*mx > lim:
+            step = lim/mx
+        ok = False
+        fn = f
+        for ls in range(25):
+            for i in range(n):
+                r = 0.0
+                for k in range(3):
+                    xn[i, k] = x[i, k]+step*d[i, k]
+                    r += xn[i, k]**2
+                r = np.sqrt(r)
+                for k in range(3):
+                    xn[i, k] /= r
+            fn = fg(xn, m, gn)
+            if fn <= f+1e-4*step*sl:
+                ok = True
+                break
+            step *= 0.4
+        if not ok:
+            if cnt == 0:
+                break
+            cnt = 0
+            continue
+        i = cnt % H
+        S[i] = xn-x
+        Y[i] = gn-g
+        sy = dot(S[i], Y[i])
+        df = f-fn
+        x[:] = xn
+        g[:] = gn
+        f = fn
+        if sy > 1e-18:
+            R[i] = 1.0/sy
+            cnt += 1
+        else:
+            cnt = 0
+        if df < ftol:
+            small += 1
+            if small >= 4:
+                break
+        else:
+            small = 0
+    return f
+
+
+@njit(cache=False)
+def quench(x, start):
+    ms = np.array([3.0, 10.0, 35.0, 120.0, 450.0])
+    f = 0.0
+    for q in range(start, 5):
+        if q == 4:
+            f = lbfgs(x, ms[q], 250, 1e-8)
+        else:
+            f = lbfgs(x, ms[q], 90, 1e-6)
+    return np.exp(-0.5*f)
+
+
+def unit(x):
+    return x/np.linalg.norm(x, axis=1, keepdims=True)
+
+
+IU, JU = np.triu_indices(N, 1)
+
+
+def mind(x):
+    d = x[IU]-x[JU]
+    return float(np.sqrt((d*d).sum(1).min()))
+
+
+def refine(x, maxit=40, r=0.01, tend=None):
+    x = unit(x)
+    best = mind(x)
+    for _ in range(maxit):
+        if tend is not None and time.time() > tend:
+            break
+        ref = np.zeros((N, 3))
+        ref[np.arange(N), np.argmin(np.abs(x), axis=1)] = 1.0
+        e1 = unit(np.cross(x, ref))
+        e2 = np.cross(x, e1)
+        D = x[IU]-x[JU]
+        d2 = (D*D).sum(1)
+        idx = np.nonzero(np.sqrt(d2) < best+6*r+1e-6)[0]
+        i = IU[idx]
+        j = JU[idx]
+        D = D[idx]
+        k = len(idx)
+        rows = np.tile(np.arange(k), 5)
+        cols = np.concatenate([2*i, 2*i+1, 2*j, 2*j+1, np.full(k, 2*N)])
+        # variables are scaled by r; t is the scaled gain in squared distance
+        vals = np.concatenate([-2*(D*e1[i]).sum(1), -2*(D*e2[i]).sum(1),
+                               2*(D*e1[j]).sum(1), 2*(D*e2[j]).sum(1),
+                               np.ones(k)])
+        A = csr_matrix((vals, (rows, cols)), shape=(k, 2*N+1))
+        b = (d2[idx]-best*best)/r
+        c = np.zeros(2*N+1)
+        c[-1] = -1.0
+        try:
+            res = linprog(c, A_ub=A, b_ub=b,
+                          bounds=[(-1, 1)]*(2*N)+[(0, 10)],
+                          method="highs-ds", options={"time_limit": 3.0})
+        except Exception:
+            break
+        if res.x is None:
+            r *= 0.25
+            if r < 1e-13:
+                break
+            continue
+        z = res.x[:2*N].reshape(N, 2)*r
+        xn = unit(x+z[:, :1]*e1+z[:, 1:]*e2)
+        v = mind(xn)
+        if v > best:
+            gain = v-best
+            pred = res.x[-1]*r/(2*best)
+            x, best = xn, v
+            if gain < 0.5*pred:
+                r *= 0.3
+            if gain < 1e-15:
+                break
+        else:
+            r *= 0.15
+        if r < 1e-13:
+            break
+    return x, best
+
+
+def randrot(rng, ang):
+    a = rng.normal(size=3)
+    a /= np.linalg.norm(a)
+    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return a, np.eye(3)+np.sin(ang)*K+(1-np.cos(ang))*(K@K)
+
+
+def perturb(x, rng):
+    x = x.copy()
+    u = rng.random()
+    if u < 0.45:
+        # move a few points into the largest holes
+        k = int(rng.choice([1, 1, 1, 2, 2, 3]))
+        for p in rng.choice(N, k, replace=False):
+            y = unit(rng.normal(size=(int(rng.choice([5, 40, 400])), 3)))
+            o = np.delete(x, p, axis=0)
+            x[p] = y[np.argmin((y@o.T).max(1))]
+        return x, 1
+    if u < 0.65:
+        # twist a cap
+        a, M = randrot(rng, rng.uniform(0.1, np.pi))
+        sel = x@a > rng.uniform(-0.2, 0.8)
+        x[sel] = x[sel]@M.T
+        return unit(x+1e-3*rng.normal(size=x.shape)), 1
+    if u < 0.88:
+        # shake a local patch
+        c = unit(rng.normal(size=(1, 3)))[0]
+        sel = x@c > rng.uniform(0.2, 0.85)
+        x[sel] += rng.uniform(0.1, 0.4)*rng.normal(size=(int(sel.sum()), 3))
+        return unit(x), 1
+    return unit(x+rng.uniform(0.05, 0.2)*rng.normal(size=x.shape)), 1
+
+
+def worker(wid, seed, q):
+    rng = np.random.default_rng([seed, wid])
+    tend = T0+STOP
+    seen = {}
+    bestsoft = 0.0
+    best = 0.0
+    nq = nlp = nrun = 0
+
+    def consider(x, s):
+        nonlocal bestsoft, best, nlp
+        bestsoft = max(bestsoft, s)
+        if s < bestsoft-0.0022:
+            return
+        key = round(s, 6)
+        for kk in (key, round(key-1e-6, 6), round(key+1e-6, 6)):
+            if kk in seen:
+                seen[kk][1] += 1
+                return
+        y, v = refine(x, tend=tend)
+        nlp += 1
+        seen[key] = [v, 1]
+        if v > best:
+            best = v
+            q.put(("best", wid, v, y.tolist()))
+
+    while time.time() < tend:
+        nrun += 1
+        # best of several random starts, then basin hopping
+        cx, cs = None, -1.0
+        for _ in range(12):
+            x = unit(rng.normal(size=(N, 3)))
+            s = quench(x, 0)
+            nq += 1
+            consider(x, s)
+            if s > cs:
+                cx, cs = x, s
+            if time.time() > tend:
+                break
+        rb = cs
+        stale = 0
+        temp = 10**rng.uniform(-3.7, -2.7)
+        lim = int(rng.choice([150, 300, 600]))
+        while stale < lim and time.time() < tend:
+            y, st = perturb(cx, rng)
+            y = np.ascontiguousarray(y)
+            s = quench(y, st)
+            nq += 1
+            consider(y, s)
+            if s > cs or rng.random() < np.exp((s-cs)/temp):
+                cx, cs = y, s
+            if s > rb+1e-6:
+                rb = s
+                stale = 0
+            else:
+                stale += 1
+    q.put(("done", wid, [nq, nlp, nrun], list(seen.values())))
+
+
+def save(x):
+    with open("candidate.tmp", "w") as f:
+        json.dump({"points": [[float(c) for c in p] for p in x]}, f)
+    os.replace("candidate.tmp", "candidate.json")
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    k = np.arange(N)+0.5
+    z = 1-2*k/N
+    ph = k*np.pi*(3-np.sqrt(5))
+    r = np.sqrt(1-z*z)
+    bx = unit(np.stack([r*np.cos(ph), r*np.sin(ph), z], 1))
+    bv = mind(bx)
+    save(bx)
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, q), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    done = 0
+    allv = []
+    while done < 2 and time.time()-T0 < STOP+12:
+        try:
+            msg = q.get(timeout=1.0)
+        except queue.Empty:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if msg[0] == "best":
+            x = np.array(msg[3])
+            v = mind(unit(x))
+            if v > bv:
+                bv, bx = v, x
+                save(bx)
+                print("t=%.1f w%d best %.15f diff %.3e"
+                      % (time.time()-T0, msg[1], bv, bv-BEST_KNOWN),
+                      flush=True)
+        else:
+            done += 1
+            allv += msg[3]
+            print("worker %d: quenches %d, LP refinements %d, runs %d"
+                  % (msg[1], *msg[2]), flush=True)
+    y, v = refine(bx, maxit=15, r=1e-5, tend=T0+STOP+15)
+    if v > bv:
+        bx, bv = y, v
+        save(bx)
+    groups = {}
+    for v, c in allv:
+        kk = round(v, 9)
+        groups[kk] = groups.get(kk, 0)+c
+    print("top distinct optima (distance, hits):")
+    for kk in sorted(groups, reverse=True)[:20]:
+        print("  %.9f  %d" % (kk, groups[kk]))
+    d = unit(bx)
+    dd = np.sqrt(((d[IU]-d[JU])**2).sum(1))
+    print("contacts within 1e-9: %d" % int((dd < bv+1e-9).sum()))
+    print("FINAL %.16f diff to best known %.3e improved=%s time %.1f"
+          % (bv, bv-BEST_KNOWN, bv >= BEST_KNOWN+1e-9, time.time()-T0),
+          flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 8c294f3461ea
+Program 1 finished. Exit status: ok. Run time: 272.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=8.6 w1 best 0.513472084665546 diff -1.545e-11
+t=8.7 w0 best 0.513472084680499 diff -5.009e-13
+t=9.1 w0 best 0.513472084680564 diff -4.355e-13
+worker 0: quenches 74380, LP refinements 138, runs 212
+worker 1: quenches 74505, LP refinements 126, runs 198
+top distinct optima (distance, hits):
+  0.513472085  86843
+  0.513472084  1
+  0.513307103  53214
+  0.513303837  3
+  0.513303657  3
+  0.513303656  6
+  0.513301194  46
+  0.513301193  1
+  0.513278068  3891
+  0.513278067  13
+  0.513196991  4
+  0.513195943  26
+  0.513018633  1
+  0.512819758  3
+  0.512553260  2
+  0.512540807  566
+  0.512481629  1
+  0.512328349  3
+  0.512328345  1112
+  0.512328260  1
+contacts within 1e-9: 102
+FINAL 0.5134720846805646 diff to best known -4.354e-13 improved=False time 272.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 8c294f3461ea

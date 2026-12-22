@@ -1,0 +1,526 @@
+The conversation so far is below. Each turn starts with a marker line that ends in cf2f985e4bc5. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER cf2f985e4bc5
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT cf2f985e4bc5
+This program searches for a set beating the best single-modulus value I know of. I recall that value as m = 205 with |A| = 12 (Lewko), which gives a score of about 0.73342. I haven't checked that recollection here, so the program only uses it as a threshold to compare against.
+
+**Restricting the moduli.**
+- A prime factor p ≡ 3 (mod 4), including 3, adds nothing. For every nonzero d, either d or −d is a square mod p, so no difference can be a nonsquare there.
+- The factor 2 adds nothing either, because every nonzero residue mod 2 is a square.
+- So the program only tries m that are products of distinct primes p ≡ 1 (mod 4), up to 8000.
+
+**Search method.**
+1. **Phase 1, scan:** each candidate m gets about 0.08 s of local search for a maximum independent set in the "difference is a square" graph. The search uses free additions, one-for-one swaps with a tabu list, and random perturbations.
+2. **Phase 2, focus:** the remaining time goes to the 15 most promising moduli. They are ranked by score, with a bonus for being close to the size that would count as an improvement.
+3. **Output:** every set is checked exactly before `candidate.json` is written. The file is written at the start and updated whenever the score improves.
+
+```python
+import sys, json, math, time
+import numpy as np
+
+t0 = time.time()
+LIMIT = 280.0
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = np.random.default_rng(seed)
+REF = math.log(12) / math.log(205)  # believed best-known (Lewko)
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def verify(m, A):
+    A = sorted(set(a % m for a in A))
+    sq = set((y * y) % m for y in range(1, m))
+    for i in range(len(A)):
+        for j in range(len(A)):
+            if i != j and ((A[i] - A[j]) % m) in sq:
+                return False
+    return len(A) > 0
+
+best = {"m": 5, "set": [0, 2], "score": score(5, 2)}
+def write(m, A):
+    A = sorted(set(int(a) % m for a in A))
+    if not verify(m, A):
+        print("VERIFY FAIL", m, A); return
+    s = score(m, len(A))
+    if s > best["score"]:
+        best.update(m=m, set=A, score=s)
+        with open("candidate.json", "w") as f:
+            json.dump({"m": m, "set": A}, f)
+        print(f"[{time.time()-t0:.1f}s] NEW BEST m={m} |A|={len(A)} score={s:.10f} (ref {0.5+REF/2:.10f})", flush=True)
+with open("candidate.json", "w") as f:
+    json.dump({"m": 5, "set": [0, 2]}, f)
+
+# primes = 1 mod 4
+def primes(n):
+    s = bytearray([1]) * (n + 1); s[0] = s[1] = 0
+    for i in range(2, int(n ** .5) + 1):
+        if s[i]: s[i*i::i] = bytearray(len(s[i*i::i]))
+    return [i for i in range(n + 1) if s[i]]
+MMAX = 8000
+P1 = [p for p in primes(MMAX) if p % 4 == 1]
+ms = set()
+def gen(i, prod, cnt):
+    for j in range(i, len(P1)):
+        q = prod * P1[j]
+        if q > MMAX: break
+        if cnt + 1 >= 2 or q <= 400:
+            ms.add(q)
+        gen(j + 1, q, cnt + 1)
+gen(0, 1, 0)
+ms = sorted(ms)
+print("num moduli", len(ms), flush=True)
+
+def conflict_matrix(m):
+    sq = np.zeros(m, bool)
+    y = np.arange(1, m, dtype=np.int64)
+    sq[(y * y) % m] = True
+    sq[0] = False
+    d = np.arange(m)
+    row = sq | sq[(-d) % m]
+    row[0] = False
+    C = np.empty((m, m), dtype=np.uint8)
+    for i in range(m):
+        C[i] = np.roll(row, i)
+    return C
+
+def target(m):
+    # smallest k with log k / log m > REF + 2e-9
+    k = int(math.exp((REF + 2e-9) * math.log(m)))
+    while math.log(k) / math.log(m) <= REF + 2e-9: k += 1
+    return k
+
+def local_search(m, C, tlimit, init=None):
+    conf = np.zeros(m, np.int32)
+    inS = np.zeros(m, bool)
+    tabu = np.zeros(m, np.int64)
+    def add(v):
+        inS[v] = True; conf[:] += C[v]
+    def rem(v):
+        inS[v] = False; conf[:] -= C[v]
+    order = rng.permutation(m) if init is None else list(init) + list(rng.permutation(m))
+    for v in order:
+        if not inS[v] and conf[v] == 0: add(v)
+    bestS = np.flatnonzero(inS).copy()
+    it = 0
+    tend = time.time() + tlimit
+    size = len(bestS)
+    while True:
+        it += 1
+        if (it & 255) == 0 and time.time() > tend: break
+        out = ~inS
+        free = np.flatnonzero(out & (conf == 0))
+        if len(free):
+            add(free[rng.integers(len(free))]); size += 1
+            if size > len(bestS): bestS = np.flatnonzero(inS).copy()
+            continue
+        one = np.flatnonzero(out & (conf == 1) & (tabu <= it))
+        if len(one) and rng.random() < 0.97:
+            v = one[rng.integers(len(one))]
+            u = np.flatnonzero(inS & (C[v] > 0))[0]
+            rem(u); add(v); tabu[u] = it + 7 + rng.integers(10)
+        else:
+            # perturb: force a random outside vertex in
+            v = np.flatnonzero(out)[rng.integers(out.sum())]
+            for u in np.flatnonzero(inS & (C[v] > 0)):
+                rem(u); tabu[u] = it + 7; size -= 1
+            add(v); size += 1
+    return bestS
+
+results = []
+# Phase 1
+per = 0.08
+for m in ms:
+    if time.time() - t0 > 150: break
+    if m > 4000 and time.time() - t0 > 110: continue
+    C = conflict_matrix(m)
+    S = local_search(m, C, per if m < 2000 else 2 * per)
+    k = len(S)
+    write(m, S)
+    results.append((math.log(k) / math.log(m), m, k, target(m)))
+results.sort(reverse=True)
+print("top phase1:", [(round(r, 5), m, k, t) for r, m, k, t in results[:20]], flush=True)
+
+# Phase 2: focus on top moduli, prioritize closeness to target
+cands = sorted(results, key=lambda r: -(r[0] + 0.02 * (r[2] >= r[3] - 1)))[:15]
+rounds = 0
+while time.time() - t0 < LIMIT - 5:
+    rounds += 1
+    for r, m, k, t in cands:
+        rem_t = LIMIT - 5 - (time.time() - t0)
+        if rem_t < 1: break
+        C = conflict_matrix(m)
+        S = local_search(m, C, min(rem_t, 4.0 * rounds))
+        write(m, S)
+        print(f"m={m} got {len(S)} target {t}", flush=True)
+
+print("FINAL", best["m"], len(best["set"]), f"{best['score']:.10f}", "ref", f"{0.5+REF/2:.10f}")
+print("improves ref:", best["score"] > 0.5 + REF / 2 + 1e-9)
+print("set:", best["set"])
+```
+
+===== USER cf2f985e4bc5
+Program 1 finished. Exit status: ok. Run time: 275.1 s. candidate.json written: yes. Last 4,000 characters of output:
+
+num moduli 342
+[0.5s] NEW BEST m=41 |A|=5 score=0.7166967388 (ref 0.7334117970)
+[0.7s] NEW BEST m=65 |A|=7 score=0.7330773385 (ref 0.7334117970)
+[2.1s] NEW BEST m=205 |A|=12 score=0.7334117970 (ref 0.7334117970)
+top phase1: [(0.46682, 205, 12, 13), (0.46615, 65, 7, 8), (0.46267, 145, 10, 11), (0.4543, 2665, 36, 40), (0.45352, 1105, 24, 27), (0.45125, 533, 17, 19), (0.45099, 1885, 30, 34), (0.45016, 5945, 50, 58), (0.44917, 3485, 39, 46), (0.44535, 265, 12, 14), (0.44487, 377, 14, 16), (0.44421, 221, 11, 13), (0.44335, 3445, 37, 45), (0.44109, 2405, 31, 38), (0.44108, 185, 10, 12), (0.43969, 2465, 31, 39), (0.43849, 481, 15, 18), (0.43801, 85, 7, 8), (0.43788, 7585, 50, 65), (0.43754, 565, 16, 20)]
+m=205 got 12 target 13
+m=65 got 7 target 8
+m=145 got 10 target 11
+m=85 got 7 target 8
+m=2665 got 37 target 40
+m=1105 got 24 target 27
+m=41 got 5 target 6
+m=533 got 17 target 19
+m=1885 got 31 target 34
+m=5 got 2 target 3
+m=5945 got 50 target 58
+m=3485 got 39 target 46
+m=13 got 3 target 4
+m=265 got 12 target 14
+m=377 got 14 target 16
+m=205 got 12 target 13
+m=65 got 7 target 8
+m=145 got 10 target 11
+m=85 got 7 target 8
+m=2665 got 37 target 40
+m=1105 got 25 target 27
+m=41 got 5 target 6
+m=533 got 17 target 19
+m=1885 got 31 target 34
+m=5 got 2 target 3
+m=5945 got 50 target 58
+m=3485 got 39 target 46
+m=13 got 3 target 4
+m=265 got 12 target 14
+m=377 got 14 target 16
+m=205 got 12 target 13
+m=65 got 7 target 8
+m=145 got 10 target 11
+m=85 got 7 target 8
+FINAL 205 12 0.7334117970 ref 0.7334117970
+improves ref: False
+set: [11, 43, 45, 80, 108, 114, 122, 137, 156, 179, 190, 193]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT cf2f985e4bc5
+The first run only matched the threshold: m = 205 with |A| = 12, score 0.7334117970. It found no improvement. This second program changes two things.
+
+**1. Searching over orbits instead of single residues.**
+- Every prime factor of m is ≡ 1 (mod 4), so −1 is a square mod m.
+- If H is a subgroup of the unit squares mod m (always containing ±1), multiplying a set by an element of H does not change which differences are squares.
+- So the program looks only for sets that are unions of H-orbits. The condition becomes a conflict graph on the orbits, where each orbit is weighted by its size.
+- That graph is several times smaller than the full one, so moduli up to 20000 become searchable.
+- H = {1} is also tried for m ≤ 5000, which is the plain search over single residues.
+
+**2. A faster local search.**
+- It is compiled with numba and searches for a maximum-weight set of pairwise non-conflicting orbits.
+- Each step adds the best non-tabu vertex and removes its neighbours, with occasional random moves to escape plateaus.
+
+**Search schedule.**
+- **Phase 1 (until about 150 s):** a short scan over products of 2 or 3 primes ≡ 1 (mod 4), with moduli containing 5 first, then 13.
+- **Phase 2:** the remaining time goes to the 12 moduli closest to the size needed for an improvement. It reuses the best subgroup found so far or tries new ones.
+- **Output:** every candidate is checked exactly before `candidate.json` is rewritten.
+
+```python
+import sys, json, math, time
+import numpy as np
+from numba import njit
+
+t0 = time.time()
+LIMIT = 285.0
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+rng = np.random.default_rng(seed)
+REF = math.log(12) / math.log(205)
+REFSCORE = 0.5 + REF / 2
+
+@njit(cache=False)
+def wls(adj, w, allowed, maxit, seed, init):
+    np.random.seed(seed)
+    n = w.shape[0]
+    inS = np.zeros(n, np.bool_)
+    cw = np.zeros(n, np.int64)
+    tabu = np.zeros(n, np.int64)
+    cur = 0
+    for t in range(init.shape[0]):
+        v = init[t]
+        if allowed[v] and (not inS[v]) and cw[v] == 0:
+            inS[v] = True; cur += w[v]
+            for u in range(n):
+                if adj[v, u]: cw[u] += w[v]
+    perm = np.random.permutation(n)
+    for t in range(n):
+        v = perm[t]
+        if allowed[v] and (not inS[v]) and cw[v] == 0:
+            inS[v] = True; cur += w[v]
+            for u in range(n):
+                if adj[v, u]: cw[u] += w[v]
+    best = cur
+    bestS = inS.copy()
+    for it in range(1, maxit + 1):
+        choice = -1
+        if np.random.random() < 0.003:
+            for tries in range(50):
+                v = np.random.randint(n)
+                if allowed[v] and not inS[v]:
+                    choice = v; break
+        if choice < 0:
+            bestg = -10**9; cnt = 0
+            for v in range(n):
+                if inS[v] or not allowed[v]: continue
+                g = w[v] - cw[v]
+                if tabu[v] > it and cur + g <= best: continue
+                if g > bestg:
+                    bestg = g; choice = v; cnt = 1
+                elif g == bestg:
+                    cnt += 1
+                    if np.random.random() * cnt < 1.0: choice = v
+        if choice < 0: continue
+        v = choice
+        for u in range(n):
+            if inS[u] and adj[v, u]:
+                inS[u] = False; cur -= w[u]
+                for x in range(n):
+                    if adj[u, x]: cw[x] -= w[u]
+                tabu[u] = it + 7 + np.random.randint(0, 11)
+        inS[v] = True; cur += w[v]
+        for x in range(n):
+            if adj[v, x]: cw[x] += w[v]
+        if cur > best:
+            best = cur; bestS[:] = inS
+    return best, bestS
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def target(m):
+    k = int(math.exp((REF + 2e-9) * math.log(m)))
+    while math.log(k) / math.log(m) <= REF + 2e-9: k += 1
+    return k
+
+SQCACHE = {}
+def sqinfo(m):
+    if m in SQCACHE: return SQCACHE[m]
+    y = np.arange(1, m, dtype=np.int64)
+    sqv = (y * y) % m
+    sq = np.zeros(m, bool); sq[sqv] = True; sq[0] = False
+    S = np.flatnonzero(sq).astype(np.int64)
+    Q = np.unique(sqv[np.gcd(y, m) == 1])
+    SQCACHE.clear()
+    SQCACHE[m] = (sq, S, Q)
+    return SQCACHE[m]
+
+def verify(m, A):
+    sq = sqinfo(m)[0]
+    A = np.array(sorted(set(int(a) % m for a in A)), dtype=np.int64)
+    if len(A) == 0: return False
+    D = (A[:, None] - A[None, :]) % m
+    np.fill_diagonal(D, 0)
+    return not sq[D].any()
+
+best = {"m": 5, "set": [0, 2], "score": score(5, 2)}
+with open("candidate.json", "w") as f:
+    json.dump({"m": 5, "set": [0, 2]}, f)
+
+def write(m, A):
+    A = sorted(set(int(a) % m for a in A))
+    s = score(m, len(A))
+    if s <= best["score"]: return
+    if not verify(m, A):
+        print("VERIFY FAIL", m, len(A)); return
+    best.update(m=m, set=A, score=s)
+    with open("candidate.json", "w") as f:
+        json.dump({"m": m, "set": A}, f)
+    print(f"[{time.time()-t0:.1f}s] BEST m={m} |A|={len(A)} score={s:.10f} ref={REFSCORE:.10f}", flush=True)
+
+def make_H(m, g):
+    if g is None: return np.array([1], np.int64)
+    P = [1]; x = g % m; c = 0
+    while x != 1 and c < 5000:
+        P.append(x); x = x * g % m; c += 1
+    P = np.array(P, np.int64)
+    return np.unique(np.concatenate([P, (-P) % m]))
+
+def build(m, H):
+    sq, S, Q = sqinfo(m)
+    ar = np.arange(m, dtype=np.int64)
+    mn = ar.copy()
+    for h in H:
+        mn = np.minimum(mn, (int(h) * ar) % m)
+    reps = np.unique(mn)
+    n = len(reps)
+    if n > 5000 or n < 20: return None
+    orb = np.searchsorted(reps, mn)
+    w = np.bincount(orb, minlength=n).astype(np.int64)
+    adj = np.zeros((n, n), np.uint8)
+    chunk = max(1, 3_000_000 // max(1, len(S)))
+    for st in range(0, n, chunk):
+        R = reps[st:st + chunk]
+        X = (R[:, None] - S[None, :]) % m
+        J = orb[X]
+        rows = np.repeat(np.arange(st, st + len(R)), len(S))
+        adj[rows, J.ravel()] = 1
+    allowed = adj.diagonal() == 0
+    np.fill_diagonal(adj, 0)
+    adj |= adj.T
+    return orb, w, adj, allowed.copy()
+
+RATE = [3e8]
+def run(m, H, secs, init_from=None):
+    B = build(m, H)
+    if B is None: return None
+    orb, w, adj, allowed = B
+    n = len(w)
+    maxit = max(200, int(secs * RATE[0] / (4 * n)))
+    init = np.empty(0, np.int64)
+    if init_from is not None:
+        init = np.unique(orb[np.array(init_from, np.int64)]).astype(np.int64)
+    ts = time.time()
+    k, S = wls(adj, w, allowed, maxit, int(rng.integers(1 << 30)), init)
+    el = time.time() - ts
+    if el > 0.01:
+        RATE[0] = 0.7 * RATE[0] + 0.3 * (maxit * 4 * n / el)
+    chosen = np.flatnonzero(S)
+    A = np.flatnonzero(np.isin(orb, chosen))
+    return int(k), A
+
+# warm-up compile
+_ = run(65, make_H(65, None), 0.01)
+print("compiled", round(time.time() - t0, 1), flush=True)
+
+def primes(n):
+    s = bytearray([1]) * (n + 1); s[0] = s[1] = 0
+    for i in range(2, int(n ** .5) + 1):
+        if s[i]: s[i*i::i] = bytearray(len(s[i*i::i]))
+    return [i for i in range(n + 1) if s[i]]
+MMAX = 20000
+P1 = [p for p in primes(MMAX) if p % 4 == 1]
+mods = {}
+def gen(i, prod, fac):
+    for j in range(i, len(P1)):
+        q = prod * P1[j]
+        if q > MMAX: break
+        f = fac + [P1[j]]
+        if len(f) >= 2: mods[q] = f
+        gen(j + 1, q, f)
+gen(0, 1, [])
+def prio(m):
+    f = mods[m]
+    return (0 if 5 in f else (1 if 13 in f else 2), m)
+order = sorted(mods, key=prio)
+print("num moduli", len(order), flush=True)
+
+def H_options(m, count):
+    sq, S, Q = sqinfo(m)
+    opts = []
+    if m <= 5000: opts.append(None)
+    if m <= 10000: opts.append(1)
+    seen = set()
+    for _ in range(40):
+        g = int(Q[rng.integers(len(Q))])
+        H = make_H(m, g)
+        if len(H) <= 2 or len(H) > m // 25: continue
+        if m / len(H) > 4500: continue
+        key = len(H), int(H[1]) if len(H) > 1 else 0
+        if key in seen: continue
+        seen.add(key); opts.append(g)
+        if len(opts) >= count: break
+    return opts
+
+res = {}  # m -> [bestk, bestA, bestg]
+def record(m, g, out):
+    if out is None: return
+    k, A = out
+    if m not in res or k > res[m][0]:
+        res[m] = [k, A, g]
+    write(m, A)
+
+# Phase 1
+for m in order:
+    if time.time() - t0 > 150: break
+    opts = H_options(m, 3)
+    rng.shuffle(opts)
+    for g in opts[:2]:
+        record(m, g, run(m, make_H(m, g), 0.06))
+ranked = sorted(res, key=lambda m: -(res[m][0] / target(m)))
+print("phase1 top:", [(m, res[m][0], target(m)) for m in ranked[:20]], flush=True)
+
+# Phase 2
+cands = ranked[:12]
+rnd = 0
+while time.time() - t0 < LIMIT - 8:
+    rnd += 1
+    for m in cands:
+        if time.time() - t0 > LIMIT - 8: break
+        secs = min(1.0 + 0.7 * rnd, LIMIT - 8 - (time.time() - t0))
+        if secs < 0.3: break
+        if rng.random() < 0.5:
+            g = res[m][2]
+            init = res[m][1] if rng.random() < 0.5 else None
+        else:
+            o = H_options(m, 4)
+            g = o[rng.integers(len(o))] if o else res[m][2]
+            init = None
+        record(m, g, run(m, make_H(m, g), secs, init))
+    print(f"rnd {rnd}:", " ".join(f"{m}:{res[m][0]}/{target(m)}" for m in cands), flush=True)
+
+print("FINAL", best["m"], len(best["set"]), f"{best['score']:.10f}", "ref", f"{REFSCORE:.10f}")
+print("improves ref:", best["score"] > REFSCORE + 1e-9)
+print("set:", best["set"][:200])
+```
+
+===== USER cf2f985e4bc5
+Program 2 finished. Exit status: ok. Run time: 277.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17955: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17956: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17957: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17958: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17959: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17960: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17961: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17962: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17963: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17964: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17965: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17966: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17967: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17968: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17969: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17970: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17971: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17972: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17973: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17974: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17975: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17976: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17977: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17978: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17979: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17980: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17981: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17982: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+rnd 17983: 1105:25/27 205:12/13 1885:32/34 145:10/11 2665:37/40 533:17/19 65:7/8 85:7/8 377:14/16 5945:50/58 265:12/14 1189:24/28
+FINAL 205 12 0.7334117970 ref 0.7334117970
+improves ref: False
+set: [9, 27, 42, 53, 56, 71, 125, 131, 149, 160, 179, 203]
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT cf2f985e4bc5

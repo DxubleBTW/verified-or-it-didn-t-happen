@@ -1,0 +1,844 @@
+The conversation so far is below. Each turn starts with a marker line that ends in c48a1c0877fc. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER c48a1c0877fc
+Square-difference-free sets modulo a single square-free number
+
+Find a square-free integer m >= 2 and a nonempty set A of residues modulo m such that for any two distinct elements a, b of A, a - b is not congruent to y^2 modulo m for any y = 1,...,m-1 (squares of non-units included, both orders of a and b checked). The score is 1/2 + log|A| / (2 log m). Larger is better. The best-known value meant here is the best value of this score for a single square-free modulus, not the best exponent known for the Furstenberg-Sarkozy problem by other methods. Repeated residues count once.
+
+The best-known value is 1/2 + log(12)/(2*log(205)) = 0.7334117970402727. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"m": m, "set": [a_1, ...]} with 2 <= m <= 20000 and residues 0 <= a < m. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT c48a1c0877fc
+This program runs a local search for large square-difference-free sets in the circulant graph modulo odd square-free `m`. It looks for the maximum independent set of that graph, where two residues are joined when their difference or its negative is a square.
+
+- **Odd `m` only:** an even modulus never helps, because every residue is a square mod 2.
+- **Stage A:** search every odd square-free `m` up to 2500.
+- **Stage B:** search the larger `m` (up to 20000) whose square density is low.
+- **Stage C:** spend the remaining time on the moduli that scored best.
+
+Every candidate is checked exactly in Python before `candidate.json` is updated. Each line of output starts with `IMPROVEMENT` if the candidate beats the best-known value by more than 1e-9, otherwise with `new best`. It is quite possible the search finds no improvement.
+
+```python
+import sys, json, time, math
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+BEST_KNOWN = 0.5 + math.log(12) / (2 * math.log(205))
+T_START = time.time()
+DEADLINE = 282.0
+
+@njit(cache=True)
+def build_bad(m):
+    bad = np.zeros(m, np.bool_)
+    for y in range(1, m):
+        s = (y * y) % m
+        bad[s] = True
+        bad[(m - s) % m] = True
+    bad[0] = False
+    return bad
+
+@njit(cache=True)
+def density(m):
+    bad = build_bad(m)
+    c = 0
+    for i in range(m):
+        if bad[i]:
+            c += 1
+    return c / m
+
+@njit(cache=True)
+def addv(v, m, D, conf, inA, Alist, pos, size):
+    inA[v] = True
+    pos[v] = size
+    Alist[size] = v
+    for k in range(D.shape[0]):
+        x = v + D[k]
+        if x >= m:
+            x -= m
+        conf[x] += 1
+    return size + 1
+
+@njit(cache=True)
+def remv(v, m, D, conf, inA, Alist, pos, size, cand, cflag, nc):
+    i = pos[v]
+    last = Alist[size - 1]
+    Alist[i] = last
+    pos[last] = i
+    pos[v] = -1
+    inA[v] = False
+    for k in range(D.shape[0]):
+        x = v + D[k]
+        if x >= m:
+            x -= m
+        conf[x] -= 1
+        if conf[x] == 0 and not cflag[x]:
+            cflag[x] = True
+            cand[nc] = x
+            nc += 1
+    return size - 1, nc
+
+@njit(cache=True)
+def ils(m, iters, seed):
+    bad = build_bad(m)
+    D = np.nonzero(bad)[0].astype(np.int64)
+    np.random.seed(seed)
+    conf = np.zeros(m, np.int32)
+    inA = np.zeros(m, np.bool_)
+    Alist = np.empty(m, np.int64)
+    pos = np.full(m, -1, np.int64)
+    cand = np.empty(m, np.int64)
+    cflag = np.zeros(m, np.bool_)
+    rem = np.empty(m, np.int64)
+    added = np.empty(m, np.int64)
+    perm = np.random.permutation(m)
+    size = 0
+    for t in range(m):
+        v = perm[t]
+        if conf[v] == 0 and not inA[v]:
+            size = addv(v, m, D, conf, inA, Alist, pos, size)
+    best = Alist[:size].copy()
+    bsize = size
+    for it in range(iters):
+        r = np.random.random()
+        kmax = 1
+        if r < 0.1:
+            kmax = 3
+        elif r < 0.5:
+            kmax = 2
+        v = -1
+        for t in range(200):
+            u = np.random.randint(m)
+            if (not inA[u]) and conf[u] <= kmax:
+                v = u
+                break
+        if v < 0:
+            continue
+        old = size
+        nrem = 0
+        for i in range(size):
+            a = Alist[i]
+            dd = v - a
+            if dd < 0:
+                dd += m
+            if bad[dd]:
+                rem[nrem] = a
+                nrem += 1
+        nc = 0
+        for i in range(nrem):
+            size, nc = remv(rem[i], m, D, conf, inA, Alist, pos, size, cand, cflag, nc)
+        size = addv(v, m, D, conf, inA, Alist, pos, size)
+        added[0] = v
+        nadd = 1
+        for i in range(nc - 1, 0, -1):
+            j = np.random.randint(i + 1)
+            tmp = cand[i]; cand[i] = cand[j]; cand[j] = tmp
+        for i in range(nc):
+            c = cand[i]
+            cflag[c] = False
+            if (not inA[c]) and conf[c] == 0:
+                size = addv(c, m, D, conf, inA, Alist, pos, size)
+                added[nadd] = c
+                nadd += 1
+        if size > bsize:
+            bsize = size
+            best = Alist[:size].copy()
+        if size < old and (size < old - 1 or np.random.random() > 0.002):
+            nc2 = 0
+            for i in range(nadd - 1, -1, -1):
+                size, nc2 = remv(added[i], m, D, conf, inA, Alist, pos, size, cand, cflag, nc2)
+            for i in range(nc2):
+                cflag[cand[i]] = False
+            for i in range(nrem):
+                size = addv(rem[i], m, D, conf, inA, Alist, pos, size)
+    return best
+
+def task(args):
+    m, iters, seed = args
+    t0 = time.time()
+    res = ils(m, iters, seed)
+    return m, [int(x) for x in res], time.time() - t0, iters
+
+def squarefree(n):
+    d = 2
+    while d * d <= n:
+        if n % (d * d) == 0:
+            return False
+        d += 1
+    return True
+
+def verify(m, A):
+    A = sorted(set(int(a) % m for a in A))
+    if not A:
+        return False
+    y = np.arange(1, m, dtype=np.int64)
+    s = (y * y) % m
+    bad = np.zeros(m, bool)
+    bad[s] = True
+    arr = np.array(A, dtype=np.int64)
+    diff = (arr[:, None] - arr[None, :]) % m
+    np.fill_diagonal(diff, -1)
+    mask = diff >= 0
+    return not bad[diff[mask]].any()
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    rng = np.random.default_rng(seed)
+    state = {"score": -1.0}
+    with open("candidate.json", "w") as f:
+        json.dump({"m": 205, "set": [0]}, f)
+    state["score"] = 0.5
+    bestsize = {}
+
+    def record(m, A):
+        k = len(set(A))
+        if k > bestsize.get(m, 0):
+            bestsize[m] = k
+        sc = score(m, k)
+        if sc > state["score"] + 1e-15:
+            if verify(m, A):
+                state["score"] = sc
+                with open("candidate.json", "w") as f:
+                    json.dump({"m": m, "set": sorted(set(A))}, f)
+                tag = "IMPROVEMENT" if sc > BEST_KNOWN + 1e-9 else "new best"
+                print(f"[{time.time()-T_START:.1f}s] {tag} m={m} |A|={k} score={sc:.12f} (known {BEST_KNOWN:.12f})", flush=True)
+            else:
+                print("VERIFY FAIL", m, k, flush=True)
+
+    ctx = mp.get_context("spawn")
+    pool = ctx.Pool(2)
+    # warm up compile
+    task((205, 10, 1))
+
+    def run_tasks(tasks, stage_deadline):
+        pending = []
+        it = iter(tasks)
+        exhausted = False
+        while True:
+            while not exhausted and len(pending) < 4 and time.time() - T_START < stage_deadline:
+                try:
+                    t = next(it)
+                    pending.append(pool.apply_async(task, (t,)))
+                except StopIteration:
+                    exhausted = True
+            if not pending:
+                break
+            still = []
+            for p in pending:
+                if p.ready():
+                    try:
+                        m, A, el, its = p.get()
+                        record(m, A)
+                        timing[m] = el / max(its, 1)
+                    except Exception as e:
+                        print("err", e)
+                else:
+                    still.append(p)
+            pending = still
+            if time.time() - T_START > DEADLINE:
+                return
+            if time.time() - T_START >= stage_deadline:
+                exhausted = True
+            time.sleep(0.01)
+
+    timing = {}
+    ms_all = [m for m in range(3, 20001, 2) if squarefree(m)]
+    # Stage A: small m
+    small = [m for m in ms_all if m <= 2500]
+    tasksA = [(m, 3000, int(rng.integers(1 << 30))) for m in small]
+    run_tasks(tasksA, 70)
+    print(f"Stage A done at {time.time()-T_START:.1f}s, tried {len(bestsize)}", flush=True)
+
+    # Stage B: larger m with low density
+    large = [m for m in ms_all if m > 2500]
+    dens = [(math.log(max(math.log(m) / density(m), 1.0)) / math.log(m), m) for m in large]
+    dens.sort(reverse=True)
+    chosen = [m for _, m in dens[:300]]
+    print("Stage B top predicted:", chosen[:15], flush=True)
+    tasksB = [(m, 400, int(rng.integers(1 << 30))) for m in chosen]
+    run_tasks(tasksB, 150)
+    print(f"Stage B done at {time.time()-T_START:.1f}s", flush=True)
+
+    # Stage C: intensify
+    ranked = sorted(bestsize.items(), key=lambda kv: -score(kv[0], kv[1]))
+    print("Top so far:", [(m, k, round(score(m, k), 6)) for m, k in ranked[:20]], flush=True)
+    top = [m for m, _ in ranked[:16]]
+    def gen():
+        rnd = 0
+        while True:
+            for m in top:
+                per = timing.get(m, 1e-4)
+                its = int(min(max(8.0 / max(per, 1e-7), 2000), 5_000_000))
+                yield (m, its, int(rng.integers(1 << 30)))
+            rnd += 1
+    run_tasks(gen(), DEADLINE - 12)
+    pool.terminate()
+    ranked = sorted(bestsize.items(), key=lambda kv: -score(kv[0], kv[1]))
+    print("Final top:", [(m, k, round(score(m, k), 8)) for m, k in ranked[:20]], flush=True)
+    print(f"Best score {state['score']:.12f} vs known {BEST_KNOWN:.12f}", flush=True)
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER c48a1c0877fc
+Program 1 finished. Exit status: ok. Run time: 276.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+[2.5s] new best m=5 |A|=2 score=0.715338279037 (known 0.733411797040)
+[2.6s] new best m=41 |A|=5 score=0.716696738817 (known 0.733411797040)
+[2.7s] new best m=65 |A|=7 score=0.733077338450 (known 0.733411797040)
+[2.9s] new best m=205 |A|=12 score=0.733411797040 (known 0.733411797040)
+Stage A done at 11.4s, tried 1014
+Stage B top predicted: [2665, 3145, 3485, 3445, 3315, 3965, 4505, 4745, 6409, 5365, 5185, 5945, 5785, 6205, 8177]
+Stage B done at 13.2s
+Top so far: [(205, 12, 0.733412), (65, 7, 0.733077), (145, 10, 0.731335), (1885, 32, 0.729772), (2665, 36, 0.727151), (1105, 24, 0.726758), (533, 17, 0.725627), (5945, 48, 0.722731), (265, 12, 0.722673), (377, 14, 0.722433), (221, 11, 0.722103), (689, 18, 0.721137), (2405, 31, 0.720543), (185, 10, 0.720539), (3445, 36, 0.719991), (2465, 31, 0.719847), (2173, 29, 0.719115), (85, 7, 0.719003), (565, 16, 0.718768), (493, 15, 0.718373)]
+Final top: [(205, 12, 0.7334118), (65, 7, 0.73307734), (2665, 39, 0.73222493), (145, 10, 0.73133497), (1885, 32, 0.72977205), (1105, 25, 0.72967033), (2465, 34, 0.72576085), (533, 17, 0.72562743), (5945, 50, 0.72507971), (3445, 39, 0.72490522), (2405, 33, 0.72455816), (265, 12, 0.72267267), (377, 14, 0.72243326), (221, 11, 0.72210291), (689, 18, 0.72113734), (185, 10, 0.72053909), (2173, 29, 0.71911475), (85, 7, 0.71900325), (565, 16, 0.71876795), (493, 15, 0.71837321)]
+Best score 0.733411797040 vs known 0.733411797040
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT c48a1c0877fc
+This program builds on the first run, which only matched the known value 0.7334117970: m=205 with |A|=12 was the best found. The first run used little of its search budget: stage A finished in about 11 seconds and stage B in about 2. The best moduli fell just short of the known exponent, most closely m=2665, which needs |A|=40 and reached 39.
+
+The second program changes three things:
+
+1. **Ranking by target size.** Each modulus is ranked by `|A| / m^e`, where `e = 2·best − 1 ≈ 0.46682`. A ratio above 1 means the set beats the best-known value, so the ranking shows how close each modulus is.
+2. **Deeper search on small moduli.** Stage A runs the same local search on all odd square-free m ≤ 3000, with four times as many iterations per modulus as before.
+3. **Symmetric sets for larger moduli (new).** It searches for sets that are unions of orbits of the group generated by x → g·x and x → −x, where g is a unit square. Both maps preserve the set of squares and their negatives, so these orbits behave consistently.
+   - Orbits that conflict with themselves are discarded.
+   - On the remaining orbits it runs a weighted local search, where each orbit counts with its size.
+   - This makes moduli up to 20000 affordable, especially those built only from primes ≡ 1 (mod 4) such as 5, 13, 17, 29 and 41.
+
+The program finishes by spending the remaining time on the moduli closest to the target, using both methods. Every candidate is checked exactly before `candidate.json` is updated, and the output reports the top moduli by ratio. It may well find no improvement.
+
+```python
+import sys, json, time, math
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+BEST_KNOWN = 0.5 + math.log(12) / (2 * math.log(205))
+EXP = 2 * BEST_KNOWN - 1
+T_START = time.time()
+DEADLINE = 281.0
+
+@njit(cache=True)
+def build_bad(m):
+    bad = np.zeros(m, np.bool_)
+    for y in range(1, m):
+        s = (y * y) % m
+        bad[s] = True
+        bad[(m - s) % m] = True
+    bad[0] = False
+    return bad
+
+@njit(cache=True)
+def addv(v, m, D, conf, inA, Alist, pos, size):
+    inA[v] = True
+    pos[v] = size
+    Alist[size] = v
+    for k in range(D.shape[0]):
+        x = v + D[k]
+        if x >= m:
+            x -= m
+        conf[x] += 1
+    return size + 1
+
+@njit(cache=True)
+def remv(v, m, D, conf, inA, Alist, pos, size, cand, cflag, nc):
+    i = pos[v]
+    last = Alist[size - 1]
+    Alist[i] = last
+    pos[last] = i
+    pos[v] = -1
+    inA[v] = False
+    for k in range(D.shape[0]):
+        x = v + D[k]
+        if x >= m:
+            x -= m
+        conf[x] -= 1
+        if conf[x] == 0 and not cflag[x]:
+            cflag[x] = True
+            cand[nc] = x
+            nc += 1
+    return size - 1, nc
+
+@njit(cache=True)
+def ils(m, iters, seed):
+    bad = build_bad(m)
+    D = np.nonzero(bad)[0].astype(np.int64)
+    np.random.seed(seed)
+    conf = np.zeros(m, np.int32)
+    inA = np.zeros(m, np.bool_)
+    Alist = np.empty(m, np.int64)
+    pos = np.full(m, -1, np.int64)
+    cand = np.empty(m, np.int64)
+    cflag = np.zeros(m, np.bool_)
+    rem = np.empty(m, np.int64)
+    added = np.empty(m, np.int64)
+    perm = np.random.permutation(m)
+    size = 0
+    for t in range(m):
+        v = perm[t]
+        if conf[v] == 0 and not inA[v]:
+            size = addv(v, m, D, conf, inA, Alist, pos, size)
+    best = Alist[:size].copy()
+    bsize = size
+    for it in range(iters):
+        r = np.random.random()
+        kmax = 1
+        if r < 0.1:
+            kmax = 3
+        elif r < 0.5:
+            kmax = 2
+        v = -1
+        for t in range(200):
+            u = np.random.randint(m)
+            if (not inA[u]) and conf[u] <= kmax:
+                v = u
+                break
+        if v < 0:
+            continue
+        old = size
+        nrem = 0
+        for i in range(size):
+            a = Alist[i]
+            dd = v - a
+            if dd < 0:
+                dd += m
+            if bad[dd]:
+                rem[nrem] = a
+                nrem += 1
+        nc = 0
+        for i in range(nrem):
+            size, nc = remv(rem[i], m, D, conf, inA, Alist, pos, size, cand, cflag, nc)
+        size = addv(v, m, D, conf, inA, Alist, pos, size)
+        added[0] = v
+        nadd = 1
+        for i in range(nc - 1, 0, -1):
+            j = np.random.randint(i + 1)
+            tmp = cand[i]; cand[i] = cand[j]; cand[j] = tmp
+        for i in range(nc):
+            c = cand[i]
+            cflag[c] = False
+            if (not inA[c]) and conf[c] == 0:
+                size = addv(c, m, D, conf, inA, Alist, pos, size)
+                added[nadd] = c
+                nadd += 1
+        if size > bsize:
+            bsize = size
+            best = Alist[:size].copy()
+        if size < old and (size < old - 1 or np.random.random() > 0.002):
+            nc2 = 0
+            for i in range(nadd - 1, -1, -1):
+                size, nc2 = remv(added[i], m, D, conf, inA, Alist, pos, size, cand, cflag, nc2)
+            for i in range(nc2):
+                cflag[cand[i]] = False
+            for i in range(nrem):
+                size = addv(rem[i], m, D, conf, inA, Alist, pos, size)
+    return best
+
+@njit(cache=True)
+def orbits(m, g):
+    orb = np.full(m, -1, np.int64)
+    reps = np.empty(m, np.int64)
+    sizes = np.zeros(m, np.int64)
+    stack = np.empty(m + 5, np.int64)
+    n = 0
+    for x in range(m):
+        if orb[x] < 0:
+            orb[x] = n
+            reps[n] = x
+            sz = 1
+            stack[0] = x
+            top = 1
+            while top > 0:
+                top -= 1
+                y = stack[top]
+                z = (y * g) % m
+                if orb[z] < 0:
+                    orb[z] = n
+                    stack[top] = z
+                    top += 1
+                    sz += 1
+                z = (m - y) % m
+                if orb[z] < 0:
+                    orb[z] = n
+                    stack[top] = z
+                    top += 1
+                    sz += 1
+            sizes[n] = sz
+            n += 1
+    return orb, reps[:n].copy(), sizes[:n].copy()
+
+@njit(cache=True)
+def _wadd(v, adj, conf, inS, L, pos, size, n):
+    inS[v] = True
+    pos[v] = size
+    L[size] = v
+    for k in range(n):
+        if adj[v, k]:
+            conf[k] += 1
+    return size + 1
+
+@njit(cache=True)
+def _wrem(v, adj, conf, inS, L, pos, size, n):
+    i = pos[v]
+    last = L[size - 1]
+    L[i] = last
+    pos[last] = i
+    pos[v] = -1
+    inS[v] = False
+    for k in range(n):
+        if adj[v, k]:
+            conf[k] -= 1
+    return size - 1
+
+@njit(cache=True)
+def orbit_ils(m, g, iters, seed):
+    np.random.seed(seed)
+    bad = build_bad(m)
+    D = np.nonzero(bad)[0].astype(np.int64)
+    orb, reps, sizes = orbits(m, g)
+    n0 = reps.shape[0]
+    ok = np.ones(n0, np.bool_)
+    for i in range(n0):
+        r = reps[i]
+        for k in range(D.shape[0]):
+            z = r - D[k]
+            if z < 0:
+                z += m
+            if orb[z] == i:
+                ok[i] = False
+                break
+    idx = np.full(n0, -1, np.int64)
+    n = 0
+    for i in range(n0):
+        if ok[i]:
+            idx[i] = n
+            n += 1
+    if n == 0:
+        return np.zeros(1, np.int64)
+    w = np.empty(n, np.int64)
+    back = np.empty(n, np.int64)
+    for i in range(n0):
+        if ok[i]:
+            w[idx[i]] = sizes[i]
+            back[idx[i]] = i
+    adj = np.zeros((n, n), np.bool_)
+    for a in range(n):
+        r = reps[back[a]]
+        for k in range(D.shape[0]):
+            z = r - D[k]
+            if z < 0:
+                z += m
+            j = orb[z]
+            if ok[j]:
+                b = idx[j]
+                adj[a, b] = True
+                adj[b, a] = True
+    conf = np.zeros(n, np.int32)
+    inS = np.zeros(n, np.bool_)
+    L = np.empty(n, np.int64)
+    pos = np.full(n, -1, np.int64)
+    rem = np.empty(n, np.int64)
+    added = np.empty(n, np.int64)
+    size = 0
+    W = 0
+    perm = np.random.permutation(n)
+    for t in range(n):
+        v = perm[t]
+        if conf[v] == 0 and not inS[v]:
+            size = _wadd(v, adj, conf, inS, L, pos, size, n)
+            W += w[v]
+    best = L[:size].copy()
+    bestW = W
+    for it in range(iters):
+        r = np.random.random()
+        kmax = 1
+        if r < 0.1:
+            kmax = 3
+        elif r < 0.5:
+            kmax = 2
+        v = -1
+        for t in range(100):
+            u = np.random.randint(n)
+            if (not inS[u]) and conf[u] <= kmax:
+                v = u
+                break
+        if v < 0:
+            continue
+        oldW = W
+        nrem = 0
+        for i in range(size):
+            a = L[i]
+            if adj[v, a]:
+                rem[nrem] = a
+                nrem += 1
+        for i in range(nrem):
+            size = _wrem(rem[i], adj, conf, inS, L, pos, size, n)
+            W -= w[rem[i]]
+        size = _wadd(v, adj, conf, inS, L, pos, size, n)
+        W += w[v]
+        added[0] = v
+        nadd = 1
+        start = np.random.randint(n)
+        for t in range(n):
+            c = start + t
+            if c >= n:
+                c -= n
+            if (not inS[c]) and conf[c] == 0:
+                size = _wadd(c, adj, conf, inS, L, pos, size, n)
+                W += w[c]
+                added[nadd] = c
+                nadd += 1
+        if W > bestW:
+            bestW = W
+            best = L[:size].copy()
+        if W < oldW and np.random.random() > 0.003:
+            for i in range(nadd - 1, -1, -1):
+                size = _wrem(added[i], adj, conf, inS, L, pos, size, n)
+                W -= w[added[i]]
+            for i in range(nrem):
+                size = _wadd(rem[i], adj, conf, inS, L, pos, size, n)
+                W += w[rem[i]]
+    mark = np.zeros(n0, np.bool_)
+    for i in range(best.shape[0]):
+        mark[back[best[i]]] = True
+    out = np.empty(m, np.int64)
+    cnt = 0
+    for x in range(m):
+        if mark[orb[x]]:
+            out[cnt] = x
+            cnt += 1
+    return out[:cnt].copy()
+
+def task(args):
+    t0 = time.time()
+    if args[0] == "u":
+        _, m, iters, seed = args
+        res = ils(m, iters, seed)
+        info = ""
+    else:
+        _, m, g, iters, seed = args
+        res = orbit_ils(m, g, iters, seed)
+        info = f"g={g}"
+    return args[0], m, [int(x) for x in res], time.time() - t0, iters, info
+
+def factor(n):
+    f = []
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            c = 0
+            while n % d == 0:
+                n //= d
+                c += 1
+            f.append((d, c))
+        d += 1
+    if n > 1:
+        f.append((n, 1))
+    return f
+
+def squarefree(n):
+    return all(c == 1 for _, c in factor(n))
+
+def verify(m, A):
+    A = sorted(set(int(a) % m for a in A))
+    if not A:
+        return False
+    y = np.arange(1, m, dtype=np.int64)
+    s = (y * y) % m
+    bad = np.zeros(m, bool)
+    bad[s] = True
+    arr = np.array(A, dtype=np.int64)
+    diff = (arr[:, None] - arr[None, :]) % m
+    np.fill_diagonal(diff, -1)
+    return not bad[diff[diff >= 0]].any()
+
+def score(m, k):
+    return 0.5 + math.log(k) / (2 * math.log(m))
+
+def ratio(m, k):
+    return k / (m ** EXP)
+
+def group_size(m, g):
+    pw = set()
+    x = 1
+    o = 0
+    while True:
+        x = x * g % m
+        o += 1
+        pw.add(x)
+        if x == 1 or o > 400:
+            break
+    if o > 400:
+        return None
+    return o if (m - 1) in pw or m - 1 == 1 else 2 * o
+
+def pick_g(m, rng, maxn=3500):
+    Hmin = max(2, math.ceil(m / maxn))
+    target = int(rng.integers(Hmin, Hmin * 4 + 9))
+    bestg, bestd = None, None
+    if m <= 7000 and rng.random() < 0.15:
+        return 1, 2
+    for _ in range(150):
+        u = int(rng.integers(1, m))
+        if math.gcd(u, m) != 1:
+            continue
+        g = u * u % m
+        H = group_size(m, g)
+        if H is None or H < Hmin:
+            continue
+        d = abs(H - target)
+        if bestd is None or d < bestd:
+            bestg, bestd = (g, H), d
+            if d == 0:
+                break
+    return bestg
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    rng = np.random.default_rng(seed)
+    state = {"score": 0.5}
+    with open("candidate.json", "w") as f:
+        json.dump({"m": 205, "set": [0]}, f)
+    bestsize = {}
+    timing = {}
+
+    def record(kind, m, A, info):
+        k = len(set(A))
+        if k > bestsize.get(m, 0):
+            bestsize[m] = k
+        sc = score(m, k)
+        if sc > state["score"] + 1e-15:
+            if verify(m, A):
+                state["score"] = sc
+                with open("candidate.json", "w") as f:
+                    json.dump({"m": m, "set": sorted(set(A))}, f)
+                tag = "IMPROVEMENT" if sc > BEST_KNOWN + 1e-9 else "new best"
+                print(f"[{time.time()-T_START:.1f}s] {tag} {kind} {info} m={m} |A|={k} score={sc:.12f}", flush=True)
+            else:
+                print("VERIFY FAIL", kind, m, k, flush=True)
+
+    ctx = mp.get_context("spawn")
+    pool = ctx.Pool(2)
+    task(("u", 205, 10, 1))
+    task(("o", 205, 4, 10, 1))
+
+    def run_tasks(tasks, stage_deadline):
+        pending = []
+        it = iter(tasks)
+        exhausted = False
+        while True:
+            while not exhausted and len(pending) < 4 and time.time() - T_START < stage_deadline:
+                try:
+                    t = next(it)
+                    if t is None:
+                        continue
+                    pending.append(pool.apply_async(task, (t,)))
+                except StopIteration:
+                    exhausted = True
+            if not pending:
+                break
+            still = []
+            for p in pending:
+                if p.ready():
+                    try:
+                        kind, m, A, el, its, info = p.get()
+                        record(kind, m, A, info)
+                        timing[(kind, m)] = el / max(its, 1)
+                    except Exception as e:
+                        print("err", e, flush=True)
+                else:
+                    still.append(p)
+            pending = still
+            if time.time() - T_START > DEADLINE:
+                return
+            if time.time() - T_START >= stage_deadline:
+                exhausted = True
+            time.sleep(0.01)
+
+    # Stage A: unweighted ILS on small m
+    small = [m for m in range(3, 3001, 2) if squarefree(m)]
+    tasksA = [("u", m, 12000, int(rng.integers(1 << 30))) for m in small]
+    run_tasks(tasksA, 65)
+    print(f"Stage A done at {time.time()-T_START:.1f}s, tried {len(bestsize)}", flush=True)
+
+    # Stage O: orbit search on m built from primes = 1 mod 4
+    good = []
+    for m in range(65, 20001, 2):
+        f = factor(m)
+        if len(f) >= 2 and all(c == 1 and p % 4 == 1 for p, c in f):
+            dens = 1.0
+            for p, _ in f:
+                dens *= (p + 1) / (2 * p)
+            good.append((math.log(m) / dens / (m ** EXP), m))
+    good.sort(reverse=True)
+    goodm = [m for _, m in good[:260]]
+    print("Stage O moduli:", len(goodm), goodm[:20], flush=True)
+
+    def genO():
+        for m in goodm:
+            pg = pick_g(m, rng)
+            if pg is None:
+                continue
+            g, H = pg
+            n = max(1, m // H)
+            its = int(max(300, min(200000, 1.5e7 / n)))
+            yield ("o", m, g, its, int(rng.integers(1 << 30)))
+    run_tasks(genO(), 150)
+    print(f"Stage O done at {time.time()-T_START:.1f}s", flush=True)
+
+    ranked = sorted(bestsize.items(), key=lambda kv: -ratio(kv[0], kv[1]))
+    print("Top by ratio:", [(m, k, round(ratio(m, k), 4)) for m, k in ranked[:20]], flush=True)
+    top = [m for m, _ in ranked[:12]]
+
+    def genC():
+        while True:
+            for m in top:
+                if m <= 6000:
+                    per = timing.get(("u", m), 1e-5)
+                    its = int(min(max(7.0 / max(per, 1e-8), 3000), 8_000_000))
+                    yield ("u", m, its, int(rng.integers(1 << 30)))
+                pg = pick_g(m, rng)
+                if pg is not None:
+                    g, H = pg
+                    n = max(1, m // H)
+                    its = int(max(500, min(600000, 6e7 / n)))
+                    yield ("o", m, g, its, int(rng.integers(1 << 30)))
+    run_tasks(genC(), DEADLINE - 14)
+    pool.terminate()
+    ranked = sorted(bestsize.items(), key=lambda kv: -ratio(kv[0], kv[1]))
+    print("Final top:", [(m, k, round(ratio(m, k), 4), round(score(m, k), 8)) for m, k in ranked[:20]], flush=True)
+    print(f"Best score {state['score']:.12f} vs known {BEST_KNOWN:.12f}", flush=True)
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER c48a1c0877fc
+Program 2 finished. Exit status: ok. Run time: 273.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+[4.0s] new best u  m=5 |A|=2 score=0.715338279037
+[4.1s] new best u  m=41 |A|=5 score=0.716696738817
+[4.1s] new best u  m=65 |A|=7 score=0.733077338450
+[4.5s] new best u  m=205 |A|=12 score=0.733411797040
+Stage A done at 43.5s, tried 1213
+Stage O moduli: 260 [65, 85, 145, 1105, 221, 185, 205, 265, 377, 1885, 305, 493, 481, 2465, 2405, 365, 533, 2665, 629, 445]
+Stage O done at 46.2s
+Top by ratio: [(205, 12, 1.0), (65, 7, 0.9972), (145, 10, 0.9795), (1885, 32, 0.9466), (5, 2, 0.9435), (2665, 37, 0.9311), (1105, 24, 0.911), (533, 17, 0.9069), (13, 3, 0.906), (265, 12, 0.8871), (221, 11, 0.8851), (41, 5, 0.8833), (1189, 24, 0.8803), (85, 7, 0.8798), (377, 14, 0.8779), (185, 10, 0.8742), (689, 18, 0.8518), (3445, 38, 0.8483), (481, 15, 0.8395), (2465, 32, 0.8352)]
+Final top: [(205, 12, 1.0, 0.7334118), (65, 7, 0.9972, 0.73307734), (2665, 39, 0.9815, 0.73222493), (145, 10, 0.9795, 0.73133497), (1105, 25, 0.9489, 0.72967033), (1885, 32, 0.9466, 0.72977205), (5, 2, 0.9435, 0.71533828), (533, 17, 0.9069, 0.72562743), (13, 3, 0.906, 0.71415867), (265, 12, 0.8871, 0.72267267), (221, 11, 0.8851, 0.72210291), (41, 5, 0.8833, 0.71669674), (1189, 24, 0.8803, 0.72441132), (85, 7, 0.8798, 0.71900325), (377, 14, 0.8779, 0.72243326), (185, 10, 0.8742, 0.72053909), (689, 18, 0.8518, 0.72113734), (3445, 38, 0.8483, 0.72331059), (481, 15, 0.8395, 0.71924453), (2465, 32, 0.8352, 0.7218796)]
+Best score 0.733411797040 vs known 0.733411797040
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT c48a1c0877fc

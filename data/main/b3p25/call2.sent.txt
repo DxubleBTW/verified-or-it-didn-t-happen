@@ -1,0 +1,267 @@
+The conversation so far is below. Each turn starts with a marker line that ends in fcc5326e56f6. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER fcc5326e56f6
+32 circles in a unit square, sum of radii
+
+Place 32 circles inside the unit square [0,1]^2 so that their interiors are pairwise disjoint: r <= x <= 1-r and r <= y <= 1-r for each circle, and the squared distance between any two centres is at least (r_i + r_j)^2. The score is the sum of the 32 radii. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"circles": [[x,y,r], ...]}, 32 circles with r > 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT fcc5326e56f6
+This program runs a basin-hopping search in two parallel processes, one per CPU.
+
+- **Local optimisation:** SLSQP jointly optimises all centres and radii, constraining only nearby pairs to keep each solve fast.
+- **Search moves:** it relocates small circles into holes, swaps radii between circles, jitters positions and reshuffles local clusters.
+- **Restarts:** it starts again after a long stall.
+- **Exact feasibility:** before writing, each candidate gets an LP re-solve of the radii and a check with exact rational arithmetic.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+import sys, time, json
+from fractions import Fraction
+import numpy as np
+from scipy.optimize import minimize, linprog
+import multiprocessing as mp
+
+N = 32
+I, J = np.triu_indices(N, 1)
+
+def lp_radii(c):
+    d = np.hypot(c[I,0]-c[J,0], c[I,1]-c[J,1])
+    wall = np.maximum(np.minimum(c, 1-c).min(axis=1), 0)
+    m = d < wall[I] + wall[J]
+    a, b = I[m], J[m]
+    A = np.zeros((len(a), N))
+    k = np.arange(len(a))
+    A[k, a] = 1
+    A[k, b] = 1
+    res = linprog(-np.ones(N), A_ub=A if len(a) else None, b_ub=d[m] if len(a) else None,
+                  bounds=np.c_[np.zeros(N), wall], method="highs")
+    if not res.success:
+        return None
+    r = np.clip(res.x, 0, wall)
+    for i, j, dist in zip(a, b, d[m]):
+        ex = r[i] + r[j] - dist
+        if ex > 0:
+            k_ = i if r[i] > r[j] else j
+            r[k_] = max(r[k_] - ex, 0)
+    return r
+
+def slsqp(x, margin, iters):
+    c = x[:2*N].reshape(N, 2)
+    r = x[2*N:]
+    d = np.hypot(c[I,0]-c[J,0], c[I,1]-c[J,1])
+    m = d - r[I] - r[J] < margin
+    a, b = I[m], J[m]
+    M = len(a)
+    k = np.arange(M)
+    W = np.zeros((4*N, 3*N))
+    wb = np.zeros(4*N)
+    for i in range(N):
+        for q, (axis, s) in enumerate(((0,1),(0,-1),(1,1),(1,-1))):
+            row = 4*i+q
+            W[row, 2*i+axis] = s
+            W[row, 2*N+i] = -1
+            wb[row] = 0 if s == 1 else 1
+    def con(z):
+        dx = z[2*a]-z[2*b]
+        dy = z[2*a+1]-z[2*b+1]
+        return np.concatenate((np.sqrt(dx*dx+dy*dy+1e-18) - z[2*N+a] - z[2*N+b], W@z + wb))
+    def jac(z):
+        dx = z[2*a]-z[2*b]
+        dy = z[2*a+1]-z[2*b+1]
+        dd = np.sqrt(dx*dx+dy*dy+1e-18)
+        A = np.zeros((M, 3*N))
+        A[k, 2*a] = dx/dd
+        A[k, 2*b] = -dx/dd
+        A[k, 2*a+1] = dy/dd
+        A[k, 2*b+1] = -dy/dd
+        A[k, 2*N+a] = -1
+        A[k, 2*N+b] = -1
+        return np.vstack((A, W))
+    g = np.zeros(3*N)
+    g[2*N:] = -1
+    res = minimize(lambda z: -z[2*N:].sum(), x, jac=lambda z: g, method="SLSQP",
+                   bounds=[(0,1)]*(2*N) + [(0,0.5)]*N,
+                   constraints={"type":"ineq", "fun":con, "jac":jac},
+                   options={"maxiter":iters, "ftol":1e-12})
+    return res.x
+
+def local(c, r):
+    x = np.concatenate((c.ravel(), r))
+    x = slsqp(x, 0.12, 80)
+    if not np.all(np.isfinite(x)):
+        return None
+    x = np.clip(x, 0, 1)
+    c = x[:2*N].reshape(N, 2).copy()
+    rr = lp_radii(c)
+    if rr is None:
+        return None
+    return rr.sum(), c, rr
+
+def hole(c, r, rng):
+    p = rng.random((3000, 2))
+    d = np.sqrt(((p[:,None,:]-c[None,:,:])**2).sum(axis=2)) - r[None,:]
+    v = np.minimum(d.min(axis=1), np.minimum(p, 1-p).min(axis=1))
+    k = np.argmax(v)
+    return p[k], max(v[k], 0.005)
+
+def perturb(c, r, rng):
+    c = c.copy()
+    r = r.copy()
+    t = rng.integers(6)
+    if t == 0:
+        for _ in range(rng.integers(1, 4)):
+            if rng.random() < 0.5:
+                i = rng.choice(np.argsort(r)[:8])
+            else:
+                i = rng.integers(N)
+            r[i] = 0
+            c[i] = -5
+            p, v = hole(c, r, rng)
+            c[i] = p
+            r[i] = v
+    elif t == 1:
+        for _ in range(rng.integers(1, 4)):
+            i = rng.integers(N)
+            near = np.argsort(np.abs(r - r[i]))
+            j = rng.choice(near[4:20])
+            r[i], r[j] = r[j], r[i]
+    elif t == 2:
+        s = rng.choice([0.01, 0.03, 0.06])
+        c += rng.normal(0, s, c.shape)
+        r *= 0.9
+    elif t == 3:
+        p = rng.random(2)
+        idx = np.argsort(((c-p)**2).sum(axis=1))[:rng.integers(3, 8)]
+        lo = c[idx].min(axis=0) - 0.04
+        hi = c[idx].max(axis=0) + 0.04
+        c[idx] = lo + rng.random((len(idx), 2))*(hi-lo)
+        r[idx] *= 0.5
+    elif t == 4:
+        i = rng.integers(N)
+        d = ((c-c[i])**2).sum(axis=1)
+        j = np.argsort(d)[rng.integers(1, 6)]
+        c[[i,j]] = c[[j,i]]
+    else:
+        i = rng.integers(N)
+        c[i] = rng.random(2)
+        r[i] = 0.01
+    return np.clip(c, 0.005, 0.995), r
+
+def exact_save(c, r):
+    r = r - 2e-14
+    cf = [(Fraction(float(x)), Fraction(float(y))) for x, y in c]
+    rf = [Fraction(float(v)) for v in r]
+    eps = Fraction(1, 10**14)
+    for i in range(N):
+        x, y = cf[i]
+        rf[i] = min(rf[i], x, 1-x, y, 1-y)
+    for i in range(N):
+        for j in range(i+1, N):
+            d2 = (cf[i][0]-cf[j][0])**2 + (cf[i][1]-cf[j][1])**2
+            while (rf[i]+rf[j])**2 > d2:
+                k = i if rf[i] > rf[j] else j
+                rf[k] -= eps
+    if min(rf) <= 0:
+        return None
+    def dec(f):
+        s = f.numerator * 10**30 // f.denominator
+        return "%d.%030d" % divmod(s, 10**30)
+    # truncating radii keeps feasibility; centres are floats written to 30 places
+    cs = [(Fraction(dec(x)), Fraction(dec(y))) for x, y in cf]
+    rs = [Fraction(dec(v - eps)) for v in rf]
+    for i in range(N):
+        x, y = cs[i]
+        assert 0 < rs[i] <= min(x, 1-x, y, 1-y)
+        for j in range(i):
+            assert (x-cs[j][0])**2 + (y-cs[j][1])**2 >= (rs[i]+rs[j])**2
+    body = ",".join("[%s,%s,%s]" % (dec(cs[i][0]), dec(cs[i][1]), dec(rs[i])) for i in range(N))
+    return '{"circles":[' + body + ']}', float(sum(rs))
+
+def worker(seed, wid, best, lock, end):
+    rng = np.random.default_rng([seed, wid])
+    start = time.time()
+    elite = []
+    restarts = 0
+    def record(s, c, r):
+        if s > best.value + 1e-11:
+            out = exact_save(c, r)
+            if out is None:
+                return
+            with lock:
+                if out[1] > best.value:
+                    with open("candidate.json", "w") as f:
+                        f.write(out[0])
+                    best.value = out[1]
+                    print("w%d t=%.0f restart=%d score=%.12f" % (wid, time.time()-start, restarts, out[1]), flush=True)
+    while time.time() < end:
+        cur = None
+        if elite and restarts % 4 == 3:
+            s, c, r = elite[0]
+            c, r = perturb(c, r, rng)
+            c, r = perturb(c, r, rng)
+            c, r = perturb(c, r, rng)
+            cur = local(c, r)
+        else:
+            for _ in range(3):
+                c = rng.uniform(0.05, 0.95, (N, 2))
+                r = rng.uniform(0.02, 0.08, N)
+                o = local(c, r)
+                if o is not None:
+                    o2 = local(o[1], o[2])
+                    if o2 is not None and o2[0] > o[0]:
+                        o = o2
+                    if cur is None or o[0] > cur[0]:
+                        cur = o
+        restarts += 1
+        if cur is None:
+            continue
+        record(*cur)
+        stall = 0
+        while stall < 250 and time.time() < end:
+            c, r = perturb(cur[1], cur[2], rng)
+            o = local(c, r)
+            if o is not None and o[0] > cur[0] + 1e-9:
+                cur = o
+                stall = 0
+                record(*cur)
+            else:
+                stall += 1
+        elite.append(cur)
+        elite.sort(key=lambda e: -e[0])
+        del elite[5:]
+        print("w%d finished restart %d local=%.10f t=%.0f" % (wid, restarts, cur[0], time.time()-start), flush=True)
+
+if __name__ == "__main__":
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    end = time.time() + 280
+    best = mp.Value("d", 0.0, lock=False)
+    lock = mp.Lock()
+    ps = [mp.Process(target=worker, args=(seed, w, best, lock, end)) for w in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(0, end + 12 - time.time()))
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    print("FINAL best score = %.12f" % best.value)
+```
+
+===== USER fcc5326e56f6
+Program 1 finished. Exit status: ok. Run time: 292.5 s. candidate.json written: no. Last 4,000 characters of output:
+
+FINAL best score = 0.000000000000
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT fcc5326e56f6

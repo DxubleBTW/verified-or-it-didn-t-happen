@@ -1,0 +1,264 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 6f3af9c25228. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 6f3af9c25228
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is 5/9. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 6f3af9c25228
+This searches for tetrahedron-free pattern sets with high score. The known value 5/9 comes from Turán's construction and is widely conjectured to be optimal, so the most likely outcome is that no improvement is found.
+
+**How the program works:**
+- **Weights:** for a fixed pattern set, it optimises the weights with the Baum–Eagon multiplicative update, which never decreases the score.
+- **Pattern sets:** it runs simulated-annealing local search. A move forces in a new pattern, removes the cheapest conflicting patterns and greedily refills to a maximal tetrahedron-free set.
+- **Structural moves:** it splits vertices into two copies, which allows iterated or nested constructions, and it restarts with various values of n.
+- **Output:** it uses 2 processes, verifies every saved candidate, and prints the best score found for each n.
+
+```python
+import sys, time, json, itertools
+import numpy as np
+import numba as nb
+import multiprocessing as mp
+
+def build(n):
+    pats = [c for c in itertools.combinations_with_replacement(range(n), 3) if not (c[0] == c[2])]
+    idx = {p: i for i, p in enumerate(pats)}
+    m = len(pats)
+    V = np.array(pats, dtype=np.int64)
+    coef = np.array([6.0 if len(set(p)) == 3 else 3.0 for p in pats])
+    cons = np.full((m, n, 3), -1, dtype=np.int64)
+    for i, (a, b, c) in enumerate(pats):
+        for d in range(n):
+            tr = [tuple(sorted(t)) for t in ((d, b, c), (a, d, c), (a, b, d))]
+            if all(t in idx for t in tr):
+                cons[i, d] = [idx[t] for t in tr]
+    return V, coef, cons
+
+@nb.njit(cache=False)
+def can_add(p, inH, cons):
+    for d in range(cons.shape[1]):
+        a = cons[p, d, 0]
+        if a < 0:
+            continue
+        b = cons[p, d, 1]
+        c = cons[p, d, 2]
+        if (a == p or inH[a]) and (b == p or inH[b]) and (c == p or inH[c]):
+            return False
+    return True
+
+@nb.njit(cache=False)
+def fill(order, inH, cons):
+    for k in range(order.shape[0]):
+        p = order[k]
+        if not inH[p] and can_add(p, inH, cons):
+            inH[p] = True
+
+@nb.njit(cache=False)
+def force(p, inH, cons, key):
+    inH[p] = True
+    for d in range(cons.shape[1]):
+        if cons[p, d, 0] < 0:
+            continue
+        full = True
+        best = -1
+        bv = 1e300
+        for j in range(3):
+            q = cons[p, d, j]
+            if not inH[q]:
+                full = False
+                break
+            if q != p and key[q] < bv:
+                bv = key[q]
+                best = q
+        if full and best >= 0:
+            inH[best] = False
+
+@nb.njit(cache=False)
+def opt(w, inH, V, coef, iters):
+    n = w.shape[0]
+    ids = np.nonzero(inH)[0]
+    g = np.zeros(n)
+    prev = -1.0
+    val = 0.0
+    for it in range(iters):
+        g[:] = 0.0
+        for p in ids:
+            a = V[p, 0]
+            b = V[p, 1]
+            c = V[p, 2]
+            k = coef[p]
+            g[a] += k * w[b] * w[c]
+            g[b] += k * w[a] * w[c]
+            g[c] += k * w[a] * w[b]
+        s = 0.0
+        for i in range(n):
+            s += w[i] * g[i]
+        val = s / 3.0
+        if s <= 0:
+            break
+        for i in range(n):
+            w[i] = w[i] * g[i] / s
+        if val - prev < 1e-12 and it > 10:
+            break
+        prev = val
+    return val
+
+def score(w, inH, V, coef):
+    v = V[inH]
+    return float(np.sum(coef[inH] * w[v[:, 0]] * w[v[:, 1]] * w[v[:, 2]]))
+
+def save(w, inH, V, cons):
+    ids = np.nonzero(inH)[0]
+    # validity check
+    for p in ids:
+        t = inH.copy()
+        t[p] = False
+        assert can_add(p, t, cons)
+    ws = [float("%.15f" % max(x, 0.0)) for x in w]
+    with open("candidate.json", "w") as f:
+        json.dump({"weights": ws, "patterns": V[ids].tolist()}, f)
+
+def values(w, V, coef):
+    return coef * w[V[:, 0]] * w[V[:, 1]] * w[V[:, 2]]
+
+def worker(seed, wid, best, lock, deadline, out):
+    rng = np.random.default_rng([seed, wid])
+    cache = {}
+    def get(n):
+        if n not in cache:
+            cache[n] = build(n)
+        return cache[n]
+    pern = {}
+    elite = []
+    restarts = 0
+    while time.time() < deadline:
+        restarts += 1
+        if elite and rng.random() < 0.4:
+            # split a vertex of an elite solution (or two)
+            _, w0, H0, n0 = elite[rng.integers(len(elite))]
+            V0 = get(n0)[0]
+            live = np.nonzero(w0 > 1e-6)[0]
+            pats = {tuple(x) for x in V0[H0].tolist()}
+            n = min(len(live) + int(rng.integers(1, 4)), 24)
+            if n <= len(live):
+                continue
+            parent = list(live)
+            wl = list(w0[live])
+            while len(parent) < n:
+                pr = np.array(wl) / sum(wl)
+                i = rng.choice(len(wl), p=pr)
+                wl[i] /= 2
+                wl.append(wl[i])
+                parent.append(parent[i])
+            V, coef, cons = get(n)
+            w = np.array(wl)
+            w /= w.sum()
+            inH = np.array([tuple(sorted(int(parent[x]) for x in p)) in pats for p in V.tolist()], dtype=np.bool_)
+            fill(rng.permutation(len(V)), inH, cons)
+        else:
+            n = int(rng.choice([4,5,6,7,8,9,10,11,12,13,14,15,16,18,21]))
+            V, coef, cons = get(n)
+            w = rng.dirichlet(np.ones(n) * 5)
+            inH = np.zeros(len(V), dtype=np.bool_)
+            fill(rng.permutation(len(V)), inH, cons)
+        floor = 0.15 / n
+        def evaluate(H, w):
+            u = (1 - floor * n) * w + floor
+            val = opt(u, H, V, coef, 120)
+            return val, u
+        cur, w = evaluate(inH, w)
+        local, lw, lH = cur, w.copy(), inH.copy()
+        stall = 0
+        T0 = 0.004
+        limit = 1500 + 200 * n
+        it = 0
+        while stall < limit and time.time() < deadline:
+            it += 1
+            stall += 1
+            T = T0 * max(0.02, 1 - stall / limit)
+            H = inH.copy()
+            u = (1 - floor) * w + floor / n
+            key = values(u, V, coef) * rng.uniform(0.3, 1.7, len(V))
+            key[H] *= 1.5
+            out_ids = np.nonzero(~H)[0]
+            if len(out_ids) == 0:
+                break
+            for _ in range(1 if rng.random() < 0.7 else int(rng.integers(2, 5))):
+                p = out_ids[rng.integers(len(out_ids))]
+                force(p, H, cons, key)
+                key[p] += 10
+            order = np.argsort(-values(u, V, coef) * rng.uniform(0.2, 1.8, len(V)))
+            fill(order, H, cons)
+            val, u2 = evaluate(H, u)
+            if val > cur - T * rng.exponential() * 0.5:
+                cur, w, inH = val, u2, H
+            if val > local + 1e-10:
+                local, lw, lH = val, u2.copy(), H.copy()
+                stall = 0
+            if it % 400 == 0 and cur < local - 0.02:
+                cur, w, inH = local, lw.copy(), lH.copy()
+        # polish without floor
+        pw = lw.copy()
+        val = opt(pw, lH, V, coef, 20000)
+        pw /= pw.sum()
+        val = score(pw, lH, V, coef)
+        pern[n] = max(pern.get(n, 0), val)
+        elite.append((val, pw, lH, n))
+        elite.sort(key=lambda x: -x[0])
+        del elite[12:]
+        with lock:
+            if val > best.value + 1e-11:
+                best.value = val
+                save(pw, lH, V, cons)
+                print("new best", repr(val), "n", n, flush=True)
+    top = elite[0]
+    V = get(top[3])[0]
+    live = [(i, round(float(x), 5)) for i, x in enumerate(top[1]) if x > 1e-6]
+    out.put((wid, restarts, {int(k): round(float(v), 9) for k, v in sorted(pern.items())}, float(top[0]), live))
+
+if __name__ == "__main__":
+    seed = int(sys.argv[1])
+    t0 = time.time()
+    V, coef, cons = build(3)
+    idx = [tuple(x) for x in V.tolist()]
+    H = np.array([p in [(0,1,2),(0,0,1),(1,1,2),(0,2,2)] for p in idx])
+    save(np.ones(3) / 3, H, V, cons)
+    best = mp.Value("d", 5 / 9 + 1e-10, lock=False)
+    lock = mp.Lock()
+    out = mp.Queue()
+    ps = [mp.Process(target=worker, args=(seed, i, best, lock, t0 + 270, out)) for i in range(2)]
+    for p in ps:
+        p.start()
+    for _ in ps:
+        try:
+            r = out.get(timeout=max(1, t0 + 290 - time.time()))
+            print("worker", r[0], "restarts", r[1], "top", r[3], "live", r[4])
+            print(" per n", r[2])
+        except Exception as e:
+            print("no result", e)
+    for p in ps:
+        p.join(timeout=1)
+        if p.is_alive():
+            p.terminate()
+    print("final best", best.value, "improved", best.value > 5/9 + 1e-9)
+```
+
+===== USER 6f3af9c25228
+Program 1 finished. Exit status: ok. Run time: 270.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+worker 0 restarts 476 top 0.5555555555555559 live [(0, 0.08714), (1, 0.09157), (2, 0.05302), (3, 0.15019), (4, 0.1358), (5, 0.09148), (6, 0.09157), (7, 0.15905), (8, 0.08714), (9, 0.05302)]
+ per n {4: 0.555555556, 5: 0.555555556, 6: 0.555555556, 7: 0.555555556, 8: 0.555555556, 9: 0.555555556, 10: 0.555555556, 11: 0.555555556, 12: 0.555555556, 13: 0.555555556, 14: 0.555555556, 15: 0.555555556, 16: 0.555555556, 17: 0.555555556, 18: 0.555555556, 21: 0.555555556}
+worker 1 restarts 517 top 0.5555555555555559 live [(0, 0.03339), (1, 0.04714), (2, 0.06465), (3, 0.20403), (4, 0.33333), (5, 0.05592), (6, 0.03181), (7, 0.05274), (8, 0.06465), (9, 0.03181), (10, 0.03339), (11, 0.04714)]
+ per n {4: 0.555555556, 5: 0.555555556, 6: 0.555555556, 7: 0.555555556, 8: 0.555555556, 9: 0.555555556, 10: 0.555555556, 11: 0.555555556, 12: 0.555555556, 13: 0.555555556, 14: 0.555555556, 15: 0.555555556, 16: 0.555555556, 17: 0.555555556, 18: 0.555555556, 21: 0.555555556}
+final best 0.5555555556555556 improved False
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 6f3af9c25228

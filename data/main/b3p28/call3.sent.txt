@@ -1,0 +1,799 @@
+The conversation so far is below. Each turn starts with a marker line that ends in d8e8b27586ba. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER d8e8b27586ba
+Difference bases
+
+Find a finite set B of non-negative integers containing 0. Let v be one less than the smallest positive integer that is not a difference of two elements of B. The score is |B|^2 / v. Sets with v = 0 are invalid. Repeated elements count once. |B| may be at most 2000. Smaller is better.
+
+The best-known value is 129600/49109. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"set": [0, ...]} with at most 2000 integers in [0, 10^7], including 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT d8e8b27586ba
+This program is built on Leech's construction. The known value 129600/49109 matches its shape: 360 = 4·90 elements, with v = 6·8011 + 1043.
+
+**Construction.** It takes B = {a·m + d : a ∈ {0,1,4,6}, d ∈ D}, where D is a Singer difference set modulo m = q² + q + 1.
+
+**Phase 1.** For each prime power q, it searches every essentially distinct multiplier of D. For each one, a fast arc-covering computation finds the best cyclic shift.
+
+**Phase 2.** It first tries deleting redundant elements from the best sets. It then runs a weighted local search for a set one element smaller that still beats the record.
+
+The output reports the best result per q and the phase 2 hole counts.
+
+```python
+import sys, time, json, math
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+rng = np.random.default_rng(SEED)
+np.random.seed(SEED % (2**31))
+RECORD = 129600/49109
+
+def factor(n):
+    f = []
+    d = 2
+    while d*d <= n:
+        if n % d == 0:
+            f.append(d)
+            while n % d == 0:
+                n //= d
+        d += 1
+    if n > 1:
+        f.append(n)
+    return f
+
+@njit
+def mulmod(a, b, low, p):
+    n = len(low)
+    tmp = np.zeros(2*n-1, np.int64)
+    for i in range(n):
+        if a[i]:
+            for j in range(n):
+                tmp[i+j] += a[i]*b[j]
+    for k in range(2*n-2, n-1, -1):
+        c = tmp[k] % p
+        if c:
+            for j in range(n):
+                tmp[k-n+j] += c*low[j]
+    return tmp[:n] % p
+
+def powmod(a, e, low, p):
+    r = np.zeros(len(low), np.int64); r[0] = 1
+    while e:
+        if e & 1:
+            r = mulmod(r, a, low, p)
+        a = mulmod(a, a, low, p)
+        e >>= 1
+    return r
+
+@njit
+def trace_zeros(low, M, m, p):
+    n = len(low)
+    v = np.zeros(n, np.int64); v[0] = 1
+    out = np.zeros(m, np.int64); c = 0
+    for i in range(m):
+        z = True
+        for r in range(n):
+            s = 0
+            for j in range(n):
+                s += M[r, j]*v[j]
+            if s % p:
+                z = False
+                break
+        if z:
+            out[c] = i; c += 1
+        top = v[n-1]
+        for j in range(n-1, 0, -1):
+            v[j] = (v[j-1] + top*low[j]) % p
+        v[0] = (top*low[0]) % p
+    return out[:c]
+
+def singer(p, e):
+    q = p**e; n = 3*e; N = q**3-1; m = q*q+q+1
+    fs = factor(N)
+    one = np.zeros(n, np.int64); one[0] = 1
+    x = np.zeros(n, np.int64); x[1] = 1
+    while True:
+        low = rng.integers(0, p, n).astype(np.int64)
+        if low[0] == 0:
+            continue
+        if not np.array_equal(powmod(x, N, low, p), one):
+            continue
+        if all(not np.array_equal(powmod(x, N//f, low, p), one) for f in fs):
+            break
+    M = np.zeros((n, n), np.int64)
+    for j in range(n):
+        b = np.zeros(n, np.int64); b[j] = 1
+        M[:, j] = (b + powmod(b, q, low, p) + powmod(b, q*q, low, p)) % p
+    D = trace_zeros(low, M, m, p)
+    assert len(D) == q+1
+    return D
+
+@njit
+def find(nx, i):
+    while nx[i] != i:
+        nx[i] = nx[nx[i]]
+        i = nx[i]
+    return i
+
+@njit
+def best_cut(E, m, y, nx):
+    k = len(E)
+    for i in range(k):
+        for j in range(k):
+            if i != j:
+                y[(E[i]-E[j]) % m] = E[j]
+    for i in range(m+1):
+        nx[i] = i
+    count = 0
+    for r in range(1, m):
+        start = (y[r]+1) % m
+        end = start + r
+        for seg in range(2):
+            if seg == 0:
+                lo = start; hi = min(end, m)
+            else:
+                lo = 0; hi = end - m
+            if hi <= lo:
+                continue
+            s = find(nx, lo)
+            while s < hi:
+                nx[s] = s+1
+                count += 1
+                if count == m:
+                    return r, s
+                s = find(nx, s+1)
+    return m, 0
+
+@njit
+def vof(B):
+    n = len(B)
+    L = B[n-1]-B[0]
+    c = np.zeros(L+2, np.bool_)
+    for i in range(n):
+        for j in range(i):
+            c[B[i]-B[j]] = True
+    d = 1
+    while d <= L and c[d]:
+        d += 1
+    return d-1
+
+best = [1e18]
+def save(B):
+    B = np.unique(np.asarray(B, np.int64))
+    B = B - B[0]
+    v = vof(B)
+    if v <= 0:
+        return v
+    sc = len(B)**2/v
+    if sc < best[0]-1e-12:
+        best[0] = sc
+        with open("candidate.json", "w") as f:
+            json.dump({"set": [int(a) for a in B]}, f)
+        print(f"saved size={len(B)} v={v} score={sc:.10f} gain={RECORD-sc:.3e} t={time.time()-T0:.1f}", flush=True)
+    return v
+
+@njit
+def drop_search(B, T):
+    # greedily delete elements while all 1..T stay covered
+    n = len(B)
+    c = np.zeros(10000001 if B[n-1] > 10000000 else B[n-1]+1, np.int32)
+    alive = np.ones(n, np.bool_)
+    for i in range(n):
+        for j in range(i):
+            c[B[i]-B[j]] += 1
+    minloss = 10**9; mi = -1
+    for i in range(n):
+        loss = 0
+        for j in range(n):
+            if j != i:
+                d = abs(B[i]-B[j])
+                c[d] -= 1
+                if c[d] == 0 and d <= T:
+                    loss += 1
+        for j in range(n):
+            if j != i:
+                c[abs(B[i]-B[j])] += 1
+        if loss < minloss:
+            minloss = loss; mi = i
+    return mi, minloss
+
+pps = []
+for p in range(2, 500):
+    if factor(p) == [p]:
+        e = 1
+        while p**e <= 499:
+            pps.append((p**e, p, e)); e += 1
+pps.sort()
+order = [a for a in pps if 7 <= a[0] <= 256] + [a for a in pps if a[0] < 7 or a[0] > 256]
+
+tops = []
+A = [0, 1, 4, 6]
+for q, p, e in order:
+    if time.time()-T0 > 170:
+        break
+    D = singer(p, e)
+    m = q*q+q+1
+    y = np.zeros(m, np.int64); nx = np.zeros(m+1, np.int64)
+    seen = np.zeros(m, bool)
+    bR = 0; bt = None
+    t0 = time.time()
+    for t in range(1, m):
+        if seen[t] or math.gcd(t, m) != 1:
+            continue
+        u = t
+        while not seen[u]:
+            seen[u] = True
+            seen[m-u] = True
+            u = u*p % m
+        E = D*t % m
+        R, s = best_cut(E, m, y, nx)
+        if R > bR:
+            bR = R; bt = (t, s)
+        if time.time()-t0 > 12 or time.time()-T0 > 180:
+            break
+    t, s = bt
+    E = np.sort((D*t - s) % m)
+    B = np.sort(np.array([a*m+d for a in A for d in E], np.int64))
+    B -= B[0]
+    v = save(B)
+    sc = len(B)**2/v
+    print(f"q={q} K={len(B)} v={v} extra={v-6*m} score={sc:.8f}", flush=True)
+    tops.append((sc, q, B))
+    tops.sort(key=lambda z: z[0])
+    tops = tops[:6]
+
+# deletions
+for sc, q, B in tops:
+    cur = B.copy()
+    while time.time()-T0 < 200:
+        K = len(cur)-1
+        T = int(K*K/min(best[0], RECORD))+1
+        i, loss = drop_search(cur, T)
+        print(f"drop q={q} K->{K} holes={loss}", flush=True)
+        if loss:
+            break
+        cur = np.delete(cur, i); cur -= cur[0]
+        save(cur)
+
+@njit
+def local(B, T, iters, seed):
+    np.random.seed(seed)
+    n = len(B)
+    L = 2*T
+    c = np.zeros(L+1, np.int32)
+    w = np.ones(T+1, np.int64)
+    tabu = np.zeros(n, np.int64)
+    for i in range(n):
+        for j in range(i):
+            c[abs(B[i]-B[j])] += 1
+    holes = np.zeros(T+1, np.int64); pos = np.full(T+1, -1); nh = 0
+    for d in range(1, T+1):
+        if c[d] == 0:
+            holes[nh] = d; pos[d] = nh; nh += 1
+    bestn = nh
+    for it in range(iters):
+        if nh == 0:
+            return 0
+        h = holes[np.random.randint(nh)]
+        bs = -10**15; bi = -1; bx = 0
+        for trial in range(60):
+            i = np.random.randint(n)
+            j = np.random.randint(n)
+            if i == j or tabu[i] > it:
+                continue
+            x = B[j]+h if np.random.random() < 0.5 else B[j]-h
+            if x < 0 or x > L:
+                continue
+            old = B[i]
+            gain = 0
+            for k in range(n):
+                if k != i:
+                    d = abs(old-B[k])
+                    c[d] -= 1
+                    if c[d] == 0 and d <= T:
+                        gain -= w[d]
+            for k in range(n):
+                if k != i:
+                    d = abs(x-B[k])
+                    if c[d] == 0 and d <= T:
+                        gain += w[d]
+                    c[d] += 1
+            for k in range(n):
+                if k != i:
+                    c[abs(x-B[k])] -= 1
+                    c[abs(old-B[k])] += 1
+            if gain > bs:
+                bs = gain; bi = i; bx = x
+        if bi >= 0:
+            old = B[bi]
+            for k in range(n):
+                if k != bi:
+                    d = abs(old-B[k])
+                    c[d] -= 1
+                    if c[d] == 0 and d >= 1 and d <= T:
+                        holes[nh] = d; pos[d] = nh; nh += 1
+            B[bi] = bx
+            for k in range(n):
+                if k != bi:
+                    d = abs(bx-B[k])
+                    if c[d] == 0 and d >= 1 and d <= T:
+                        p = pos[d]; nh -= 1
+                        last = holes[nh]
+                        holes[p] = last; pos[last] = p; pos[d] = -1
+                    c[d] += 1
+            tabu[bi] = it+10+np.random.randint(10)
+        for a in range(nh):
+            w[holes[a]] += 1
+        bestn = min(bestn, nh)
+    return nh
+
+if tops:
+    # smallest-loss starting point among the best constructions
+    starts = []
+    for sc, q, B in tops[:4]:
+        K = len(B)-1
+        T = int(K*K/min(best[0], RECORD))+1
+        i, loss = drop_search(B, T)
+        C = np.delete(B, i); C -= C.min()
+        starts.append((loss, q, C, T))
+    starts.sort(key=lambda z: z[0])
+    loss, q, C, T = starts[0]
+    C = C.copy()
+    minh = loss
+    rounds = 0
+    print(f"local q={q} K={len(C)} T={T} holes={loss}", flush=True)
+    while time.time()-T0 < 285:
+        nh = local(C, T, 300, int(rng.integers(1, 2**30)))
+        rounds += 1
+        minh = min(minh, nh)
+        if rounds % 20 == 0 or nh == 0:
+            print(f"round {rounds} holes={nh} min={minh}", flush=True)
+        if nh == 0:
+            save(C)
+            break
+print("final best", best[0], "record", RECORD)
+```
+
+===== USER d8e8b27586ba
+Program 1 finished. Exit status: ok. Run time: 285.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+es=4779 min=114
+round 1600 holes=4861 min=114
+round 1620 holes=4762 min=114
+round 1640 holes=4687 min=114
+round 1660 holes=4659 min=114
+round 1680 holes=4782 min=114
+round 1700 holes=4838 min=114
+round 1720 holes=4664 min=114
+round 1740 holes=4661 min=114
+round 1760 holes=4723 min=114
+round 1780 holes=4757 min=114
+round 1800 holes=4659 min=114
+round 1820 holes=4646 min=114
+round 1840 holes=4773 min=114
+round 1860 holes=4729 min=114
+round 1880 holes=4816 min=114
+round 1900 holes=4678 min=114
+round 1920 holes=4800 min=114
+round 1940 holes=4726 min=114
+round 1960 holes=4626 min=114
+round 1980 holes=4722 min=114
+round 2000 holes=4720 min=114
+round 2020 holes=4751 min=114
+round 2040 holes=4683 min=114
+round 2060 holes=4861 min=114
+round 2080 holes=4699 min=114
+round 2100 holes=4781 min=114
+round 2120 holes=4769 min=114
+round 2140 holes=4799 min=114
+round 2160 holes=4763 min=114
+round 2180 holes=4708 min=114
+round 2200 holes=4771 min=114
+round 2220 holes=4807 min=114
+round 2240 holes=4675 min=114
+round 2260 holes=4731 min=114
+round 2280 holes=4734 min=114
+round 2300 holes=4682 min=114
+round 2320 holes=4685 min=114
+round 2340 holes=4687 min=114
+round 2360 holes=4685 min=114
+round 2380 holes=4771 min=114
+round 2400 holes=4796 min=114
+round 2420 holes=4744 min=114
+round 2440 holes=4744 min=114
+round 2460 holes=4798 min=114
+round 2480 holes=4706 min=114
+round 2500 holes=4759 min=114
+round 2520 holes=4649 min=114
+round 2540 holes=4708 min=114
+round 2560 holes=4799 min=114
+round 2580 holes=4725 min=114
+round 2600 holes=4590 min=114
+round 2620 holes=4604 min=114
+round 2640 holes=4689 min=114
+round 2660 holes=4731 min=114
+round 2680 holes=4723 min=114
+round 2700 holes=4783 min=114
+round 2720 holes=4721 min=114
+round 2740 holes=4693 min=114
+round 2760 holes=4753 min=114
+round 2780 holes=4714 min=114
+round 2800 holes=4744 min=114
+round 2820 holes=4734 min=114
+round 2840 holes=4753 min=114
+round 2860 holes=4673 min=114
+round 2880 holes=4684 min=114
+round 2900 holes=4709 min=114
+round 2920 holes=4698 min=114
+round 2940 holes=4758 min=114
+round 2960 holes=4744 min=114
+round 2980 holes=4752 min=114
+round 3000 holes=4756 min=114
+round 3020 holes=4739 min=114
+round 3040 holes=4731 min=114
+round 3060 holes=4690 min=114
+round 3080 holes=4703 min=114
+round 3100 holes=4754 min=114
+round 3120 holes=4713 min=114
+round 3140 holes=4690 min=114
+round 3160 holes=4698 min=114
+round 3180 holes=4757 min=114
+round 3200 holes=4728 min=114
+round 3220 holes=4776 min=114
+round 3240 holes=4723 min=114
+round 3260 holes=4724 min=114
+round 3280 holes=4670 min=114
+round 3300 holes=4692 min=114
+round 3320 holes=4606 min=114
+round 3340 holes=4706 min=114
+round 3360 holes=4755 min=114
+round 3380 holes=4669 min=114
+round 3400 holes=4684 min=114
+round 3420 holes=4753 min=114
+round 3440 holes=4724 min=114
+round 3460 holes=4699 min=114
+round 3480 holes=4759 min=114
+round 3500 holes=4727 min=114
+round 3520 holes=4620 min=114
+round 3540 holes=4719 min=114
+round 3560 holes=4775 min=114
+round 3580 holes=4789 min=114
+round 3600 holes=4658 min=114
+round 3620 holes=4785 min=114
+round 3640 holes=4757 min=114
+round 3660 holes=4678 min=114
+round 3680 holes=4633 min=114
+round 3700 holes=4791 min=114
+round 3720 holes=4736 min=114
+round 3740 holes=4679 min=114
+round 3760 holes=4700 min=114
+round 3780 holes=4691 min=114
+round 3800 holes=4661 min=114
+round 3820 holes=4706 min=114
+round 3840 holes=4721 min=114
+round 3860 holes=4701 min=114
+round 3880 holes=4671 min=114
+round 3900 holes=4719 min=114
+round 3920 holes=4742 min=114
+round 3940 holes=4760 min=114
+round 3960 holes=4768 min=114
+round 3980 holes=4736 min=114
+round 4000 holes=4785 min=114
+round 4020 holes=4701 min=114
+round 4040 holes=4635 min=114
+round 4060 holes=4664 min=114
+round 4080 holes=4660 min=114
+round 4100 holes=4816 min=114
+round 4120 holes=4741 min=114
+round 4140 holes=4723 min=114
+round 4160 holes=4700 min=114
+round 4180 holes=4677 min=114
+round 4200 holes=4771 min=114
+final best 2.639027469506608 record 2.639027469506608
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT d8e8b27586ba
+This program repeats the first program's Leech-style search, which reached the record exactly, then spends its remaining time on a different search. I haven't run it.
+
+- **Phase 1:** the same Singer-set construction with A = {0,1,4,6}, limited to about 100 seconds. It reproduces the record-level candidate and writes it early.
+- **Phase 2:** random trials with other small base sets A, using random multipliers and shifts and an exact check of v for each trial. I dropped the local search because it plateaued at 114 holes.
+
+```python
+import sys, time, json, math
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+rng = np.random.default_rng(SEED)
+np.random.seed(SEED % (2**31))
+RECORD = 129600/49109
+
+def factor(n):
+    f = []
+    d = 2
+    while d*d <= n:
+        if n % d == 0:
+            f.append(d)
+            while n % d == 0:
+                n //= d
+        d += 1
+    if n > 1:
+        f.append(n)
+    return f
+
+@njit
+def mulmod(a, b, low, p):
+    n = len(low)
+    tmp = np.zeros(2*n-1, np.int64)
+    for i in range(n):
+        if a[i]:
+            for j in range(n):
+                tmp[i+j] += a[i]*b[j]
+    for k in range(2*n-2, n-1, -1):
+        c = tmp[k] % p
+        if c:
+            for j in range(n):
+                tmp[k-n+j] += c*low[j]
+    return tmp[:n] % p
+
+def powmod(a, e, low, p):
+    r = np.zeros(len(low), np.int64); r[0] = 1
+    while e:
+        if e & 1:
+            r = mulmod(r, a, low, p)
+        a = mulmod(a, a, low, p)
+        e >>= 1
+    return r
+
+@njit
+def trace_zeros(low, M, m, p):
+    n = len(low)
+    v = np.zeros(n, np.int64); v[0] = 1
+    out = np.zeros(m, np.int64); c = 0
+    for i in range(m):
+        z = True
+        for r in range(n):
+            s = 0
+            for j in range(n):
+                s += M[r, j]*v[j]
+            if s % p:
+                z = False
+                break
+        if z:
+            out[c] = i; c += 1
+        top = v[n-1]
+        for j in range(n-1, 0, -1):
+            v[j] = (v[j-1] + top*low[j]) % p
+        v[0] = (top*low[0]) % p
+    return out[:c]
+
+def singer(p, e):
+    q = p**e; n = 3*e; N = q**3-1; m = q*q+q+1
+    fs = factor(N)
+    one = np.zeros(n, np.int64); one[0] = 1
+    x = np.zeros(n, np.int64); x[1] = 1
+    while True:
+        low = rng.integers(0, p, n).astype(np.int64)
+        if low[0] == 0:
+            continue
+        if not np.array_equal(powmod(x, N, low, p), one):
+            continue
+        if all(not np.array_equal(powmod(x, N//f, low, p), one) for f in fs):
+            break
+    M = np.zeros((n, n), np.int64)
+    for j in range(n):
+        b = np.zeros(n, np.int64); b[j] = 1
+        M[:, j] = (b + powmod(b, q, low, p) + powmod(b, q*q, low, p)) % p
+    D = trace_zeros(low, M, m, p)
+    assert len(D) == q+1
+    return D
+
+@njit
+def find(nx, i):
+    while nx[i] != i:
+        nx[i] = nx[nx[i]]
+        i = nx[i]
+    return i
+
+@njit
+def best_cut(E, m, y, nx):
+    k = len(E)
+    for i in range(k):
+        for j in range(k):
+            if i != j:
+                y[(E[i]-E[j]) % m] = E[j]
+    for i in range(m+1):
+        nx[i] = i
+    count = 0
+    for r in range(1, m):
+        start = (y[r]+1) % m
+        end = start + r
+        for seg in range(2):
+            if seg == 0:
+                lo = start; hi = min(end, m)
+            else:
+                lo = 0; hi = end - m
+            if hi <= lo:
+                continue
+            s = find(nx, lo)
+            while s < hi:
+                nx[s] = s+1
+                count += 1
+                if count == m:
+                    return r, s
+                s = find(nx, s+1)
+    return m, 0
+
+@njit
+def vof(B):
+    n = len(B)
+    L = B[n-1]-B[0]
+    c = np.zeros(L+2, np.bool_)
+    for i in range(n):
+        for j in range(i):
+            c[B[i]-B[j]] = True
+    d = 1
+    while d <= L and c[d]:
+        d += 1
+    return d-1
+
+best = [1e18]
+def save(B):
+    B = np.unique(np.asarray(B, np.int64))
+    B = B - B[0]
+    if len(B) > 2000 or B[-1] > 10**7:
+        return 0
+    v = vof(B)
+    if v <= 0:
+        return v
+    sc = len(B)**2/v
+    if sc < best[0]-1e-12:
+        best[0] = sc
+        with open("candidate.json", "w") as f:
+            json.dump({"set": [int(a) for a in B]}, f)
+        print(f"saved size={len(B)} v={v} score={sc:.10f} gain={RECORD-sc:.3e} t={time.time()-T0:.1f}", flush=True)
+    return v
+
+save([0, 1])
+
+pps = []
+for p in range(2, 200):
+    if factor(p) == [p]:
+        e = 1
+        while p**e <= 199:
+            pps.append((p**e, p, e)); e += 1
+pps.sort()
+
+# Phase 1: original Leech search
+A = [0, 1, 4, 6]
+order1 = [a for a in pps if 7 <= a[0] <= 128]
+for q, p, e in order1:
+    if time.time()-T0 > 100:
+        break
+    D = singer(p, e)
+    m = q*q+q+1
+    y = np.zeros(m, np.int64); nx = np.zeros(m+1, np.int64)
+    seen = np.zeros(m, bool)
+    bR = 0; bt = None
+    t0 = time.time()
+    for t in range(1, m):
+        if seen[t] or math.gcd(t, m) != 1:
+            continue
+        u = t
+        while not seen[u]:
+            seen[u] = True
+            seen[m-u] = True
+            u = u*p % m
+        E = D*t % m
+        R, s = best_cut(E, m, y, nx)
+        if R > bR:
+            bR = R; bt = (t, s)
+        if time.time()-t0 > 8 or time.time()-T0 > 100:
+            break
+    if bt is None:
+        continue
+    t, s = bt
+    E = np.sort((D*t - s) % m)
+    B = np.sort(np.array([a*m+d for a in A for d in E], np.int64))
+    v = save(B)
+    print(f"q={q} K={len(B)} v={v} score={len(B)**2/max(v,1):.8f}", flush=True)
+
+# Phase 2: other base sets with random multipliers/shifts
+cands = [[0,1,4,6],[0,1,3,7],[0,1,2,6],[0,1,5,7],[0,2,3,7],[0,1,4,9],[0,1,3,8],
+         [0,1,2,5,8],[0,1,4,7,9],[0,1,3,6,10],[0,1,2,4,7],[0,1,5,8,10]]
+qs = [a for a in pps if 7 <= a[0] <= 64]
+Ds = {}
+trials = 0
+while time.time()-T0 < 280:
+    q, p, e = qs[int(rng.integers(len(qs)))]
+    if q not in Ds:
+        Ds[q] = singer(p, e)
+    D = Ds[q]; m = q*q+q+1
+    A2 = cands[int(rng.integers(len(cands)))]
+    t = int(rng.integers(1, m))
+    if math.gcd(t, m) != 1:
+        continue
+    for _ in range(20):
+        s = int(rng.integers(m))
+        E = (D*t - s) % m
+        B = np.sort(np.array([a*m+d for a in A2 for d in E], np.int64))
+        save(B)
+        trials += 1
+    if time.time()-T0 > 280:
+        break
+print("trials", trials, "final best", best[0], "record", RECORD)
+```
+
+===== USER d8e8b27586ba
+Program 2 finished. Exit status: ok. Run time: 280.4 s. candidate.json written: yes. Last 4,000 characters of output:
+
+saved size=2 v=1 score=4.0000000000 gain=-1.361e+00 t=0.4
+saved size=32 v=363 score=2.8209366391 gain=-1.819e-01 t=1.1
+q=7 K=32 v=363 score=2.82093664
+saved size=36 v=465 score=2.7870967742 gain=-1.481e-01 t=1.1
+q=8 K=36 v=465 score=2.78709677
+saved size=40 v=581 score=2.7538726334 gain=-1.148e-01 t=1.2
+q=9 K=40 v=581 score=2.75387263
+saved size=48 v=845 score=2.7266272189 gain=-8.760e-02 t=1.2
+q=11 K=48 v=845 score=2.72662722
+saved size=56 v=1153 score=2.7198612316 gain=-8.083e-02 t=1.2
+q=13 K=56 v=1153 score=2.71986123
+saved size=68 v=1709 score=2.7056758338 gain=-6.665e-02 t=1.2
+q=16 K=68 v=1709 score=2.70567583
+saved size=72 v=1932 score=2.6832298137 gain=-4.420e-02 t=1.2
+q=17 K=72 v=1932 score=2.68322981
+q=19 K=80 v=2383 score=2.68569031
+saved size=96 v=3445 score=2.6751814224 gain=-3.615e-02 t=1.2
+q=23 K=96 v=3445 score=2.67518142
+saved size=104 v=4064 score=2.6614173228 gain=-2.239e-02 t=1.2
+q=25 K=104 v=4064 score=2.66141732
+q=27 K=112 v=4713 score=2.66157437
+saved size=120 v=5416 score=2.6587887740 gain=-1.976e-02 t=1.2
+q=29 K=120 v=5416 score=2.65878877
+saved size=128 v=6166 score=2.6571521246 gain=-1.812e-02 t=1.2
+q=31 K=128 v=6166 score=2.65715212
+q=32 K=132 v=6539 score=2.66462762
+saved size=152 v=8702 score=2.6550218341 gain=-1.599e-02 t=1.2
+q=37 K=152 v=8702 score=2.65502183
+saved size=168 v=10663 score=2.6469098753 gain=-7.882e-03 t=1.2
+q=41 K=168 v=10663 score=2.64690988
+q=43 K=176 v=11654 score=2.65797151
+q=47 K=192 v=13883 score=2.65533386
+q=49 K=200 v=15062 score=2.65568982
+saved size=216 v=17667 score=2.6408558329 gain=-1.828e-03 t=1.2
+q=53 K=216 v=17667 score=2.64085583
+q=59 K=240 v=21767 score=2.64620756
+q=61 K=248 v=23265 score=2.64362777
+q=64 K=260 v=25533 score=2.64755415
+q=67 K=272 v=27942 score=2.64777038
+q=71 K=288 v=31312 score=2.64895248
+q=73 K=296 v=33067 score=2.64965071
+q=79 K=320 v=38683 score=2.64715767
+q=81 K=328 v=40569 score=2.65187705
+q=83 K=336 v=42651 score=2.64697194
+saved size=360 v=49109 score=2.6390274695 gain=0.000e+00 t=1.5
+q=89 K=360 v=49109 score=2.63902747
+q=97 K=392 v=58039 score=2.64759903
+q=101 K=408 v=62902 score=2.64640234
+q=103 K=416 v=65409 score=2.64575211
+q=107 K=432 v=70387 score=2.65139870
+q=109 K=440 v=73169 score=2.64592929
+q=113 K=456 v=78416 score=2.65170373
+q=121 K=488 v=89816 score=2.65146522
+q=125 K=504 v=95906 score=2.64859341
+q=127 K=512 v=98839 score=2.65223242
+q=128 K=516 v=100515 score=2.64891807
+trials 7654680 final best 2.639027469506608 record 2.639027469506608
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT d8e8b27586ba

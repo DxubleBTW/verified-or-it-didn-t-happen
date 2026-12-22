@@ -1,0 +1,1304 @@
+The conversation so far is below. Each turn starts with a marker line that ends in a6470d094363. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER a6470d094363
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 34. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT a6470d094363
+This program runs a tabu search on the exact 5-point condition, where five points are bad if their lifted 5x5 determinant is zero. It searches without symmetry and under three order-2 symmetries: point inversion, axis half-turn and diagonal half-turn. After short trials of all four modes, it spends the remaining time on the best ones. I have not run it, so I can't say whether it beats 34. Every candidate is re-verified exactly before being written, and the output includes per-mode statistics to guide a revision.
+
+```python
+import sys, time, json, os
+import multiprocessing as mp
+import queue as queue_mod
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+KMAX = 60
+END = 284.0
+NAMES = ["none", "inversion", "axis-rot", "diag-rot"]
+
+
+def make_orbits(mode):
+    def sig(p):
+        x, y, z = p
+        if mode == 1:
+            return (11 - x, 11 - y, 11 - z)
+        if mode == 2:
+            return (11 - x, 11 - y, z)
+        return (y, x, 11 - z)
+    orbs = []
+    oid = np.zeros(1728, np.int64)
+    seen = set()
+    for x in range(12):
+        for y in range(12):
+            for z in range(12):
+                p = (x, y, z)
+                if p in seen:
+                    continue
+                o = [p] if mode == 0 else [p, sig(p)]
+                for q in o:
+                    seen.add(q)
+                    oid[q[0] * 144 + q[1] * 12 + q[2]] = len(orbs)
+                orbs.append(o)
+    g = len(orbs[0])
+    P = np.zeros((len(orbs), g, 4), np.int64)
+    for i, o in enumerate(orbs):
+        for j, (x, y, z) in enumerate(o):
+            a, b, c = x - 6, y - 6, z - 6
+            P[i, j] = (a, b, c, a * a + b * b + c * c)
+    return P, oid
+
+
+@njit(cache=False)
+def hits(N0, N1, N2, N3, q, tab, gz, hy, out):
+    """indices of all grid points on the hyperplane N.(p-q)=0"""
+    E = -(N0 * q[0] + N1 * q[1] + N2 * q[2] + N3 * q[3])
+    o = N0 | N1 | N2 | N3
+    if o != 0:
+        while (o & 1) == 0:
+            o >>= 1
+            N0 >>= 1
+            N1 >>= 1
+            N2 >>= 1
+            N3 >>= 1
+            E >>= 1
+    for i in range(12):
+        t = i - 6
+        gz[i] = N3 * t * t + N2 * t
+        hy[i] = N3 * t * t + N1 * t + E
+        tab[(-gz[i]) & 1023] |= (1 << i)
+    n = 0
+    for x in range(12):
+        t = x - 6
+        fx = N3 * t * t + N0 * t
+        for y in range(12):
+            s = fx + hy[y]
+            m = tab[s & 1023]
+            if m != 0:
+                for z in range(12):
+                    if gz[z] + s == 0:
+                        out[n] = x * 144 + y * 12 + z
+                        n += 1
+    for i in range(12):
+        tab[(-gz[i]) & 1023] = 0
+    return n
+
+
+@njit(cache=False)
+def update(P, oid, orb, slot, sign, K, cur, slot_of, cost, cost1, W):
+    """add (+1) or remove (-1) the contribution of orbit orb in slot.
+    slot_of[orb] must equal slot; cur[slot] is ignored; slots 0..K-1."""
+    N = P.shape[0]
+    g = P.shape[1]
+    q = P[orb, 0]
+    U = np.empty((K * g + 1, 4), np.int64)
+    sl = np.empty(K * g + 1, np.int64)
+    m = 0
+    start = 0
+    if g == 2:
+        for k in range(4):
+            U[0, k] = P[orb, 1, k] - q[k]
+        sl[0] = slot
+        m = 1
+        start = 1
+    for s in range(K):
+        if s == slot or cur[s] < 0:
+            continue
+        for j in range(g):
+            for k in range(4):
+                U[m, k] = P[cur[s], j, k] - q[k]
+            sl[m] = s
+            m += 1
+    tab = np.zeros(1024, np.int64)
+    gz = np.zeros(12, np.int64)
+    hy = np.zeros(12, np.int64)
+    out = np.empty(1728, np.int64)
+    R0 = np.empty(N, np.int32)
+    R1 = np.empty(N, np.int32)
+    R2 = np.empty(N, np.int32)
+    R3 = np.empty(N, np.int32)
+    R4 = np.empty(N, np.int32)
+    R5 = np.empty(N, np.int32)
+    D = np.empty(N, np.int32)
+    if g == 2:
+        for i in range(N):
+            a0 = P[i, 0, 0] - q[0]
+            a1 = P[i, 0, 1] - q[1]
+            a2 = P[i, 0, 2] - q[2]
+            a3 = P[i, 0, 3] - q[3]
+            b0 = P[i, 1, 0] - q[0]
+            b1 = P[i, 1, 1] - q[1]
+            b2 = P[i, 1, 2] - q[2]
+            b3 = P[i, 1, 3] - q[3]
+            R0[i] = a2 * b3 - a3 * b2
+            R1[i] = -(a1 * b3 - a3 * b1)
+            R2[i] = a1 * b2 - a2 * b1
+            R3[i] = a0 * b3 - a3 * b0
+            R4[i] = -(a0 * b2 - a2 * b0)
+            R5[i] = a0 * b1 - a1 * b0
+    for a in range(m):
+        w = sign * g
+        if g == 2 and a == 0:
+            w = sign
+        sa = sl[a]
+        u0, u1, u2, u3 = U[a, 0], U[a, 1], U[a, 2], U[a, 3]
+        for b in range(a + 1, m):
+            sb = sl[b]
+            v0, v1, v2, v3 = U[b, 0], U[b, 1], U[b, 2], U[b, 3]
+            m01 = u0 * v1 - u1 * v0
+            m02 = u0 * v2 - u2 * v0
+            m03 = u0 * v3 - u3 * v0
+            m12 = u1 * v2 - u2 * v1
+            m13 = u1 * v3 - u3 * v1
+            m23 = u2 * v3 - u3 * v2
+            if g == 2:
+                c0 = np.int32(m01)
+                c1 = np.int32(m02)
+                c2 = np.int32(m03)
+                c3 = np.int32(m12)
+                c4 = np.int32(m13)
+                c5 = np.int32(m23)
+                for i in range(N):
+                    D[i] = np.int32(c0 * R0[i] + c1 * R1[i] + c2 * R2[i]
+                                    + c3 * R3[i] + c4 * R4[i] + c5 * R5[i])
+                for i in range(N):
+                    if D[i] == 0:
+                        t = slot_of[i]
+                        if t >= 0 and (t == slot or t == sa or t == sb):
+                            continue
+                        cost[i] += w
+                        W[i, slot] += w
+                        if sa != slot:
+                            W[i, sa] += w
+                        if sb != sa:
+                            W[i, sb] += w
+            for c in range(b + 1, m):
+                sc = sl[c]
+                w0, w1, w2, w3 = U[c, 0], U[c, 1], U[c, 2], U[c, 3]
+                N0 = w1 * m23 - w2 * m13 + w3 * m12
+                N1 = -(w0 * m23 - w2 * m03 + w3 * m02)
+                N2 = w0 * m13 - w1 * m03 + w3 * m01
+                N3 = -(w0 * m12 - w1 * m02 + w2 * m01)
+                n = hits(N0, N1, N2, N3, q, tab, gz, hy, out)
+                for h in range(n):
+                    i = oid[out[h]]
+                    t = slot_of[i]
+                    if t >= 0 and (t == slot or t == sa or t == sb or t == sc):
+                        continue
+                    cost[i] += w
+                    cost1[i] += w
+                    W[i, slot] += w
+                    if sa != slot:
+                        W[i, sa] += w
+                    if sb != sa:
+                        W[i, sb] += w
+                    if sc != sb:
+                        W[i, sc] += w
+
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(cache=False)
+def put(P, oid, orb, slot, K, cur, slot_of, cost, cost1, W, total):
+    total += cost[orb]
+    cur[slot] = orb
+    slot_of[orb] = slot
+    update(P, oid, orb, slot, 1, K, cur, slot_of, cost, cost1, W)
+    return total
+
+
+@njit(cache=False)
+def take(P, oid, slot, K, cur, slot_of, cost, cost1, W, total):
+    orb = cur[slot]
+    total -= cost[orb]
+    update(P, oid, orb, slot, -1, K, cur, slot_of, cost, cost1, W)
+    cur[slot] = -1
+    slot_of[orb] = -1
+    return total
+
+
+@njit(cache=False)
+def best_new(cost, slot_of):
+    best = 1 << 60
+    c = 0
+    r = -1
+    for i in range(cost.shape[0]):
+        if slot_of[i] >= 0:
+            continue
+        if cost[i] < best:
+            best = cost[i]
+            c = 1
+            r = i
+        elif cost[i] == best:
+            c += 1
+            if np.random.randint(0, c) == 0:
+                r = i
+    return r
+
+
+@njit(cache=False)
+def chunk(P, oid, K, cur, slot_of, cost, cost1, W, total, iters,
+          tabuP, tabuS, st, bestsize):
+    """st: [iteration, best total at this K, last improvement iteration]
+    returns (code,total,slot): 0 budget used, 1 valid, 2 valid by halving slot"""
+    N = P.shape[0]
+    g = P.shape[1]
+    for _ in range(iters):
+        if total == 0:
+            return 1, total, -1
+        if g == 2 and 2 * K - 1 > bestsize:
+            for s in range(K):
+                if cost[cur[s]] == total and cost1[cur[s]] == 0:
+                    return 2, total, s
+        st[0] += 1
+        it = st[0]
+        if it - st[2] > 2500:
+            for _k in range(max(2, K // 4)):
+                s = np.random.randint(0, K)
+                total = take(P, oid, s, K, cur, slot_of, cost, cost1, W, total)
+                r = np.random.randint(0, N)
+                while slot_of[r] >= 0:
+                    r = np.random.randint(0, N)
+                total = put(P, oid, r, s, K, cur, slot_of, cost, cost1, W, total)
+            st[2] = it
+            st[1] = total
+            continue
+        bd = 1 << 60
+        bc = 0
+        bs = -1
+        bp = -1
+        for s in range(K):
+            cq = cost[cur[s]]
+            if cq == 0:
+                continue
+            ts = tabuS[s] > it
+            for i in range(N):
+                d = cost[i] - W[i, s] - cq
+                if d > bd or slot_of[i] >= 0:
+                    continue
+                if (ts or tabuP[i] > it) and total + d >= st[1]:
+                    continue
+                if d < bd:
+                    bd = d
+                    bc = 1
+                    bs = s
+                    bp = i
+                else:
+                    bc += 1
+                    if np.random.randint(0, bc) == 0:
+                        bs = s
+                        bp = i
+        if bs < 0:
+            bs = np.random.randint(0, K)
+            bp = np.random.randint(0, N)
+            while slot_of[bp] >= 0:
+                bp = np.random.randint(0, N)
+        old = cur[bs]
+        total = take(P, oid, bs, K, cur, slot_of, cost, cost1, W, total)
+        total = put(P, oid, bp, bs, K, cur, slot_of, cost, cost1, W, total)
+        tabuP[old] = it + 10 + np.random.randint(0, 20)
+        tabuS[bs] = it + 1 + np.random.randint(0, max(2, K // 3))
+        if total < st[1]:
+            st[1] = total
+            st[2] = it
+    if total == 0:
+        return 1, total, -1
+    return 0, total, -1
+
+
+@njit(cache=False)
+def verify_nb(A):
+    """count bad 5-subsets; A = int64 rows (x,y,z,norm)"""
+    n = A.shape[0]
+    bad = 0
+    for i in range(n):
+        for a in range(i + 1, n):
+            u = A[a] - A[i]
+            for b in range(a + 1, n):
+                v = A[b] - A[i]
+                m01 = u[0] * v[1] - u[1] * v[0]
+                m02 = u[0] * v[2] - u[2] * v[0]
+                m03 = u[0] * v[3] - u[3] * v[0]
+                m12 = u[1] * v[2] - u[2] * v[1]
+                m13 = u[1] * v[3] - u[3] * v[1]
+                m23 = u[2] * v[3] - u[3] * v[2]
+                for c in range(b + 1, n):
+                    w0 = A[c, 0] - A[i, 0]
+                    w1 = A[c, 1] - A[i, 1]
+                    w2 = A[c, 2] - A[i, 2]
+                    w3 = A[c, 3] - A[i, 3]
+                    N0 = w1 * m23 - w2 * m13 + w3 * m12
+                    N1 = -(w0 * m23 - w2 * m03 + w3 * m02)
+                    N2 = w0 * m13 - w1 * m03 + w3 * m01
+                    N3 = -(w0 * m12 - w1 * m02 + w2 * m01)
+                    for d in range(c + 1, n):
+                        if (N0 * (A[d, 0] - A[i, 0]) + N1 * (A[d, 1] - A[i, 1])
+                                + N2 * (A[d, 2] - A[i, 2])
+                                + N3 * (A[d, 3] - A[i, 3])) == 0:
+                            bad += 1
+    return bad
+
+
+def is_valid(pts):
+    pts = [tuple(int(v) for v in p) for p in pts]
+    if len(set(pts)) != len(pts):
+        return False
+    if any(v < 0 or v > 11 for p in pts for v in p):
+        return False
+    A = np.array([(x, y, z, x * x + y * y + z * z) for x, y, z in pts],
+                 np.int64)
+    return verify_nb(A) == 0
+
+
+def run(mode, seed, tend, emit, max_iters=None):
+    seed_nb(seed % (2 ** 31))
+    P, oid = make_orbits(mode)
+    N, g = P.shape[0], P.shape[1]
+    cur = np.full(KMAX, -1, np.int64)
+    slot_of = np.full(N, -1, np.int64)
+    cost = np.zeros(N, np.int64)
+    cost1 = np.zeros(N, np.int64)
+    W = np.zeros((N, KMAX), np.int64)
+    tabuP = np.zeros(N, np.int64)
+    tabuS = np.zeros(KMAX, np.int64)
+    st = np.zeros(3, np.int64)
+    total, K, best, tot_it = 0, 0, 0, 0
+    low = 10 ** 9
+
+    def points(skip=-1):
+        r = []
+        for s in range(K):
+            if s != skip:
+                for j in range(g):
+                    r.append([int(P[cur[s], j, k]) + 6 for k in range(3)])
+        return r
+
+    def single(o):
+        return [int(P[o, 0, k]) + 6 for k in range(3)]
+
+    def grow():
+        nonlocal K, total, low
+        r = best_new(cost, slot_of)
+        K += 1
+        total = int(put(P, oid, r, K - 1, K, cur, slot_of, cost, cost1, W,
+                        total))
+        tabuP[:] = 0
+        tabuS[:] = 0
+        st[:] = (0, total, 0)
+        low = total
+
+    grow()
+    while time.time() < tend:
+        code, total, s = chunk(P, oid, K, cur, slot_of, cost, cost1, W,
+                               total, 100, tabuP, tabuS, st, best)
+        total = int(total)
+        tot_it += 100
+        low = min(low, int(st[1]))
+        if code == 1:
+            pts = points()
+            if g == 2:
+                free = np.nonzero((cost1 == 0) & (slot_of < 0))[0]
+                if len(free):
+                    pts.append(single(free[0]))
+            if len(pts) > best:
+                best = len(pts)
+                emit(pts)
+            if K >= KMAX - 1:
+                break
+            grow()
+        elif code == 2:
+            pts = points(s) + [single(cur[s])]
+            if len(pts) > best:
+                best = len(pts)
+                emit(pts)
+        if max_iters is not None and tot_it >= max_iters:
+            break
+    return best, K * g, low // g, tot_it
+
+
+def worker(mode, seed, tend, q):
+    try:
+        res = run(mode, seed, tend,
+                  lambda pts: q.put(("pts", mode, pts)))
+        q.put(("done", mode, res))
+    except Exception as e:
+        q.put(("err", mode, repr(e)))
+
+
+class Main:
+    best = 0
+
+    def save(self, pts, mode):
+        if len(pts) <= self.best:
+            return
+        if not is_valid(pts):
+            print("INVALID candidate from", NAMES[mode], len(pts), flush=True)
+            return
+        self.best = len(pts)
+        with open("candidate.tmp", "w") as f:
+            json.dump({"points": pts}, f)
+        os.replace("candidate.tmp", "candidate.json")
+        if self.best >= 28:
+            print("%.1fs best=%d mode=%s" % (time.time() - T0, self.best,
+                                             NAMES[mode]), flush=True)
+        if self.best >= 34:
+            print(pts, flush=True)
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    M = Main()
+    # compile everything before forking
+    for mode in (0, 2):
+        run(mode, seed + 1, time.time() + 2.0,
+            lambda pts, mo=mode: M.save(pts, mo), max_iters=1500)
+    print("compiled %.1fs best=%d" % (time.time() - T0, M.best), flush=True)
+    ctx = mp.get_context("fork")
+    q = ctx.Queue()
+    results = {}
+    cnt = [0]
+
+    def do_round(modes, tend):
+        procs = []
+        for mo in modes:
+            cnt[0] += 1
+            sd = (seed * 1000003 + 7919 * cnt[0] + 17) % (2 ** 31)
+            p = ctx.Process(target=worker, args=(mo, sd, tend, q))
+            p.daemon = True
+            p.start()
+            procs.append(p)
+        left = len(procs)
+        while left and time.time() < tend + 5:
+            try:
+                kind, mo, data = q.get(timeout=0.5)
+            except queue_mod.Empty:
+                continue
+            if kind == "pts":
+                M.save(data, mo)
+            elif kind == "done":
+                left -= 1
+                b, n, low, its = data
+                print("%.1fs %s: valid=%d, at n=%d min conflicts/g=%d, "
+                      "iters=%d" % (time.time() - T0, NAMES[mo], b, n, low,
+                                    its), flush=True)
+                key = (b, -low)
+                if mo not in results or key > results[mo]:
+                    results[mo] = key
+            else:
+                left -= 1
+                print("worker error", NAMES[mo], data, flush=True)
+        for p in procs:
+            p.join(timeout=0.5)
+            if p.is_alive():
+                p.terminate()
+
+    now = time.time()
+    do_round([1, 2], now + 40)
+    now = time.time()
+    do_round([3, 0], now + 40)
+    for frac in (0.5, 1.0):
+        order = sorted(results, key=lambda k: results[k], reverse=True)
+        if not order:
+            order = [2, 3]
+        second = order[1] if len(order) > 1 else order[0]
+        modes = [order[0], order[0]] if frac < 1 else [order[0], second]
+        now = time.time()
+        rem = T0 + END - now
+        if rem > 5:
+            do_round(modes, now + rem * frac)
+    print("FINAL best=%d time=%.1f" % (M.best, time.time() - T0), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER a6470d094363
+Program 1 finished. Exit status: ok. Run time: 284.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+3.9s best=28 mode=axis-rot
+3.9s best=29 mode=axis-rot
+compiled 3.9s best=29
+6.6s best=30 mode=inversion
+7.2s best=31 mode=inversion
+7.9s best=32 mode=inversion
+44.1s inversion: valid=32, at n=34 min conflicts/g=1, iters=16000
+44.2s axis-rot: valid=32, at n=34 min conflicts/g=1, iters=15900
+84.3s diag-rot: valid=32, at n=34 min conflicts/g=1, iters=15800
+84.3s none: valid=32, at n=33 min conflicts/g=2, iters=23200
+109.6s best=33 mode=inversion
+184.2s inversion: valid=33, at n=34 min conflicts/g=1, iters=39700
+184.3s inversion: valid=32, at n=34 min conflicts/g=2, iters=40100
+284.2s inversion: valid=32, at n=34 min conflicts/g=2, iters=37900
+284.2s axis-rot: valid=32, at n=34 min conflicts/g=2, iters=37000
+FINAL best=33 time=284.2
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT a6470d094363
+This revision moves most of the search to order-4 symmetry. In the first run, order-2 symmetry stalled at 32–33 points with one or two conflicts left.
+
+- **Groups used:** I use the three order-4 groups whose orbits can be non-concyclic: the 4-fold rotoreflection and two dihedral groups. Mirrors, 3-fold rotations and 4-fold rotations all force five cospherical points once a few orbits are present, so they are left out.
+- **Smaller search:** A 36-point set is then only 9 orbits chosen from at most 432.
+- **Extending near-misses:** Valid 32-point sets found along the way are extended with asymmetric points. The promising ones are then polished with less symmetry or none.
+
+I have not run this program, so I can't say whether it beats 34.
+
+```python
+import sys, time, json, os
+import multiprocessing as mp
+import queue as queue_mod
+import numpy as np
+from numba import njit
+
+T0 = time.time()
+KMAX = 60
+END = 283.0
+BAN = 10 ** 9
+NAMES = ["none", "inversion", "axis-rot", "diag-rot", "S4", "D2", "D2diag"]
+_cache = {}
+
+
+def images(mode, p):
+    x, y, z = p
+    X, Y, Z = 11 - x, 11 - y, 11 - z
+    if mode == 0:
+        return [p]
+    if mode == 1:
+        return [p, (X, Y, Z)]
+    if mode == 2:
+        return [p, (X, Y, z)]
+    if mode == 3:
+        return [p, (y, x, Z)]
+    if mode == 4:
+        return [p, (y, X, Z), (X, Y, z), (Y, x, Z)]
+    if mode == 5:
+        return [p, (X, Y, z), (X, y, Z), (x, Y, Z)]
+    return [p, (X, Y, z), (y, x, Z), (Y, X, Z)]
+
+
+def make_orbits(mode):
+    if mode in _cache:
+        return _cache[mode]
+    orbs = []
+    oid = np.zeros(1728, np.int64)
+    seen = set()
+    for x in range(12):
+        for y in range(12):
+            for z in range(12):
+                p = (x, y, z)
+                if p in seen:
+                    continue
+                o = images(mode, p)
+                for q in o:
+                    seen.add(q)
+                    oid[q[0] * 144 + q[1] * 12 + q[2]] = len(orbs)
+                orbs.append(o)
+    g = len(orbs[0])
+    P = np.zeros((len(orbs), g, 4), np.int64)
+    ban = np.zeros(len(orbs), np.bool_)
+    for i, o in enumerate(orbs):
+        for j, (x, y, z) in enumerate(o):
+            a, b, c = x - 6, y - 6, z - 6
+            P[i, j] = (a, b, c, a * a + b * b + c * c)
+        if len(set(o)) < g:
+            ban[i] = True
+        elif g == 4:
+            u, v, w = [[int(t) for t in P[i, j, :3] - P[i, 0, :3]]
+                       for j in (1, 2, 3)]
+            d = (u[0] * (v[1] * w[2] - v[2] * w[1])
+                 - u[1] * (v[0] * w[2] - v[2] * w[0])
+                 + u[2] * (v[0] * w[1] - v[1] * w[0]))
+            ban[i] = d == 0
+    _cache[mode] = (P, oid, ban)
+    return _cache[mode]
+
+
+@njit(cache=False)
+def hits(N0, N1, N2, N3, q, tab, gz, hy, out):
+    """indices of all grid points on the hyperplane N.(p-q)=0"""
+    E = -(N0 * q[0] + N1 * q[1] + N2 * q[2] + N3 * q[3])
+    o = N0 | N1 | N2 | N3
+    if o != 0:
+        while (o & 1) == 0:
+            o >>= 1
+            N0 >>= 1
+            N1 >>= 1
+            N2 >>= 1
+            N3 >>= 1
+            E >>= 1
+    for i in range(12):
+        t = i - 6
+        gz[i] = N3 * t * t + N2 * t
+        hy[i] = N3 * t * t + N1 * t + E
+        tab[(-gz[i]) & 1023] |= (1 << i)
+    n = 0
+    for x in range(12):
+        t = x - 6
+        fx = N3 * t * t + N0 * t
+        for y in range(12):
+            s = fx + hy[y]
+            if tab[s & 1023] != 0:
+                for z in range(12):
+                    if gz[z] + s == 0:
+                        out[n] = x * 144 + y * 12 + z
+                        n += 1
+    for i in range(12):
+        tab[(-gz[i]) & 1023] = 0
+    return n
+
+
+@njit(cache=False)
+def update(P, oid, orb, slot, sign, K, cur, slot_of, cost, cost1, W):
+    """Add/remove all conflicts using orbit orb. A conflict with j points in
+    orb is seen j times per symmetry class, hence the weight 12/j."""
+    N = P.shape[0]
+    g = P.shape[1]
+    q = P[orb, 0]
+    wt = np.array([0, 12, 6, 4, 3])
+    U = np.empty((K * g + 4, 4), np.int64)
+    sl = np.empty(K * g + 4, np.int64)
+    m = 0
+    for j in range(1, g):
+        for k in range(4):
+            U[m, k] = P[orb, j, k] - q[k]
+        sl[m] = slot
+        m += 1
+    for s in range(K):
+        if s == slot or cur[s] < 0:
+            continue
+        for j in range(g):
+            for k in range(4):
+                U[m, k] = P[cur[s], j, k] - q[k]
+            sl[m] = s
+            m += 1
+    tab = np.zeros(1024, np.int64)
+    gz = np.zeros(12, np.int64)
+    hy = np.zeros(12, np.int64)
+    out = np.empty(1728, np.int64)
+    npair = g * (g - 1) // 2
+    M = npair * N
+    R = np.empty((6, M + 1), np.int32)
+    D = np.empty(M + 1, np.int32)
+    b0 = 0
+    for j1 in range(g):
+        for j2 in range(j1 + 1, g):
+            for i in range(N):
+                x0 = P[i, j1, 0] - q[0]
+                x1 = P[i, j1, 1] - q[1]
+                x2 = P[i, j1, 2] - q[2]
+                x3 = P[i, j1, 3] - q[3]
+                y0 = P[i, j2, 0] - q[0]
+                y1 = P[i, j2, 1] - q[1]
+                y2 = P[i, j2, 2] - q[2]
+                y3 = P[i, j2, 3] - q[3]
+                R[0, b0 + i] = x2 * y3 - x3 * y2
+                R[1, b0 + i] = -(x1 * y3 - x3 * y1)
+                R[2, b0 + i] = x1 * y2 - x2 * y1
+                R[3, b0 + i] = x0 * y3 - x3 * y0
+                R[4, b0 + i] = -(x0 * y2 - x2 * y0)
+                R[5, b0 + i] = x0 * y1 - x1 * y0
+            b0 += N
+    R0, R1, R2, R3, R4, R5 = R[0], R[1], R[2], R[3], R[4], R[5]
+
+    if g == 4:
+        # three or four points taken from the candidate orbit
+        V = np.empty((4, 4), np.int64)
+        for i in range(N):
+            t = slot_of[i]
+            if t == slot:
+                continue
+            for j in range(4):
+                for k in range(4):
+                    V[j, k] = P[i, j, k] - q[k]
+            for skip in range(4):
+                i0 = 1 if skip == 0 else 0
+                i1 = 2 if skip <= 1 else 1
+                i2 = 3 if skip <= 2 else 2
+                u0, u1, u2, u3 = V[i0, 0], V[i0, 1], V[i0, 2], V[i0, 3]
+                v0, v1, v2, v3 = V[i1, 0], V[i1, 1], V[i1, 2], V[i1, 3]
+                w0, w1, w2, w3 = V[i2, 0], V[i2, 1], V[i2, 2], V[i2, 3]
+                m01 = u0 * v1 - u1 * v0
+                m02 = u0 * v2 - u2 * v0
+                m03 = u0 * v3 - u3 * v0
+                m12 = u1 * v2 - u2 * v1
+                m13 = u1 * v3 - u3 * v1
+                m23 = u2 * v3 - u3 * v2
+                N0 = w1 * m23 - w2 * m13 + w3 * m12
+                N1 = -(w0 * m23 - w2 * m03 + w3 * m02)
+                N2 = w0 * m13 - w1 * m03 + w3 * m01
+                N3 = -(w0 * m12 - w1 * m02 + w2 * m01)
+                for a in range(m):
+                    if (N0 * U[a, 0] + N1 * U[a, 1] + N2 * U[a, 2]
+                            + N3 * U[a, 3]) != 0:
+                        continue
+                    sa = sl[a]
+                    if t >= 0 and t == sa:
+                        continue
+                    w = sign * (wt[2] if sa == slot else wt[1])
+                    cost[i] += w
+                    W[slot, i] += w
+                    if sa != slot:
+                        W[sa, i] += w
+                if skip == 3:
+                    if (N0 * V[3, 0] + N1 * V[3, 1] + N2 * V[3, 2]
+                            + N3 * V[3, 3]) == 0:
+                        cost[i] += sign * wt[1]
+                        W[slot, i] += sign * wt[1]
+
+    for a in range(m):
+        sa = sl[a]
+        ja = 1 + (1 if sa == slot else 0)
+        u0, u1, u2, u3 = U[a, 0], U[a, 1], U[a, 2], U[a, 3]
+        for b in range(a + 1, m):
+            sb = sl[b]
+            jb = ja + (1 if sb == slot else 0)
+            v0, v1, v2, v3 = U[b, 0], U[b, 1], U[b, 2], U[b, 3]
+            m01 = u0 * v1 - u1 * v0
+            m02 = u0 * v2 - u2 * v0
+            m03 = u0 * v3 - u3 * v0
+            m12 = u1 * v2 - u2 * v1
+            m13 = u1 * v3 - u3 * v1
+            m23 = u2 * v3 - u3 * v2
+            if g > 1:
+                c0 = np.int32(m01)
+                c1 = np.int32(m02)
+                c2 = np.int32(m03)
+                c3 = np.int32(m12)
+                c4 = np.int32(m13)
+                c5 = np.int32(m23)
+                for i in range(M):
+                    D[i] = np.int32(c0 * R0[i] + c1 * R1[i] + c2 * R2[i]
+                                    + c3 * R3[i] + c4 * R4[i] + c5 * R5[i])
+                w = sign * wt[jb]
+                for h in range(M):
+                    if D[h] == 0:
+                        i = h % N
+                        t = slot_of[i]
+                        if t >= 0 and (t == slot or t == sa or t == sb):
+                            continue
+                        cost[i] += w
+                        W[slot, i] += w
+                        if sa != slot:
+                            W[sa, i] += w
+                        if sb != sa:
+                            W[sb, i] += w
+            for c in range(b + 1, m):
+                sc = sl[c]
+                w = sign * wt[jb + (1 if sc == slot else 0)]
+                w0, w1, w2, w3 = U[c, 0], U[c, 1], U[c, 2], U[c, 3]
+                N0 = w1 * m23 - w2 * m13 + w3 * m12
+                N1 = -(w0 * m23 - w2 * m03 + w3 * m02)
+                N2 = w0 * m13 - w1 * m03 + w3 * m01
+                N3 = -(w0 * m12 - w1 * m02 + w2 * m01)
+                n = hits(N0, N1, N2, N3, q, tab, gz, hy, out)
+                for h in range(n):
+                    i = oid[out[h]]
+                    t = slot_of[i]
+                    if t >= 0 and (t == slot or t == sa or t == sb or t == sc):
+                        continue
+                    cost[i] += w
+                    cost1[i] += w
+                    W[slot, i] += w
+                    if sa != slot:
+                        W[sa, i] += w
+                    if sb != sa:
+                        W[sb, i] += w
+                    if sc != sb:
+                        W[sc, i] += w
+
+
+@njit(cache=False)
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit(cache=False)
+def put(P, oid, orb, slot, K, cur, slot_of, cost, cost1, W, total):
+    total += cost[orb]
+    cur[slot] = orb
+    slot_of[orb] = slot
+    update(P, oid, orb, slot, 1, K, cur, slot_of, cost, cost1, W)
+    return total
+
+
+@njit(cache=False)
+def take(P, oid, slot, K, cur, slot_of, cost, cost1, W, total):
+    orb = cur[slot]
+    total -= cost[orb]
+    update(P, oid, orb, slot, -1, K, cur, slot_of, cost, cost1, W)
+    cur[slot] = -1
+    slot_of[orb] = -1
+    return total
+
+
+@njit(cache=False)
+def best_new(cost, slot_of):
+    best = 1 << 60
+    c = 0
+    r = -1
+    for i in range(cost.shape[0]):
+        if slot_of[i] >= 0:
+            continue
+        if cost[i] < best:
+            best = cost[i]
+            c = 1
+            r = i
+        elif cost[i] == best:
+            c += 1
+            if np.random.randint(0, c) == 0:
+                r = i
+    return r
+
+
+@njit(cache=False)
+def rand_free(cost, slot_of):
+    N = cost.shape[0]
+    while True:
+        r = np.random.randint(0, N)
+        if slot_of[r] < 0 and cost[r] < 500000000:
+            return r
+
+
+@njit(cache=False)
+def chunk(P, oid, K, cur, slot_of, cost, cost1, W, total, iters,
+          tabuP, tabuS, st, stall):
+    """returns (code,total,slot,iterations): 0 budget used, 1 valid,
+    2 valid after dropping the given slot"""
+    N = P.shape[0]
+    g = P.shape[1]
+    for step in range(iters):
+        if total == 0:
+            return 1, total, -1, step
+        st[0] += 1
+        it = st[0]
+        if it - st[2] > stall:
+            for _k in range(max(2, K // 4)):
+                s = np.random.randint(0, K)
+                total = take(P, oid, s, K, cur, slot_of, cost, cost1, W, total)
+                r = rand_free(cost, slot_of)
+                total = put(P, oid, r, s, K, cur, slot_of, cost, cost1, W,
+                            total)
+            st[2] = it
+            st[1] = total
+            continue
+        bd = 1 << 60
+        bc = 0
+        bs = -1
+        bp = -1
+        for s in range(K):
+            cq = cost[cur[s]]
+            if cq == 0:
+                continue
+            ts = tabuS[s] > it
+            Ws = W[s]
+            for i in range(N):
+                d = cost[i] - Ws[i] - cq
+                if d > bd or slot_of[i] >= 0:
+                    continue
+                if (ts or tabuP[i] > it) and total + d >= st[1]:
+                    continue
+                if d < bd:
+                    bd = d
+                    bc = 1
+                    bs = s
+                    bp = i
+                else:
+                    bc += 1
+                    if np.random.randint(0, bc) == 0:
+                        bs = s
+                        bp = i
+        if bs < 0 or bd > 400000000:
+            bs = np.random.randint(0, K)
+            bp = rand_free(cost, slot_of)
+        old = cur[bs]
+        total = take(P, oid, bs, K, cur, slot_of, cost, cost1, W, total)
+        total = put(P, oid, bp, bs, K, cur, slot_of, cost, cost1, W, total)
+        tabuP[old] = it + 8 + np.random.randint(0, 16)
+        tabuS[bs] = it + 1 + np.random.randint(0, max(2, K // 3))
+        if total < st[1]:
+            st[1] = total
+            st[2] = it
+        if total > 0 and g > 1 and g * (K - 1) >= 32:
+            for s in range(K):
+                if cost[cur[s]] == total:
+                    if (g == 4 or g * (K - 1) >= 34 or cost1[cur[s]] == 0):
+                        return 2, total, s, step + 1
+    if total == 0:
+        return 1, total, -1, iters
+    return 0, total, -1, iters
+
+
+@njit(cache=False)
+def mark(A, i, a, lo, n, blk, tab, gz, hy, out):
+    """block all points on hyperplanes through i, a and two of lo..n-1"""
+    q = A[i]
+    u0 = A[a, 0] - q[0]
+    u1 = A[a, 1] - q[1]
+    u2 = A[a, 2] - q[2]
+    u3 = A[a, 3] - q[3]
+    for b in range(lo, n):
+        v0 = A[b, 0] - q[0]
+        v1 = A[b, 1] - q[1]
+        v2 = A[b, 2] - q[2]
+        v3 = A[b, 3] - q[3]
+        m01 = u0 * v1 - u1 * v0
+        m02 = u0 * v2 - u2 * v0
+        m03 = u0 * v3 - u3 * v0
+        m12 = u1 * v2 - u2 * v1
+        m13 = u1 * v3 - u3 * v1
+        m23 = u2 * v3 - u3 * v2
+        for c in range(b + 1, n):
+            w0 = A[c, 0] - q[0]
+            w1 = A[c, 1] - q[1]
+            w2 = A[c, 2] - q[2]
+            w3 = A[c, 3] - q[3]
+            N0 = w1 * m23 - w2 * m13 + w3 * m12
+            N1 = -(w0 * m23 - w2 * m03 + w3 * m02)
+            N2 = w0 * m13 - w1 * m03 + w3 * m01
+            N3 = -(w0 * m12 - w1 * m02 + w2 * m01)
+            k = hits(N0, N1, N2, N3, q, tab, gz, hy, out)
+            for h in range(k):
+                blk[out[h]] = 1
+
+
+@njit(cache=False)
+def extend_nb(A0, n0, tries):
+    """randomised greedy extension of a valid set by single points"""
+    tab = np.zeros(1024, np.int64)
+    gz = np.zeros(12, np.int64)
+    hy = np.zeros(12, np.int64)
+    out = np.empty(1728, np.int64)
+    base = np.zeros(1728, np.uint8)
+    for i in range(n0):
+        base[(A0[i, 0] + 6) * 144 + (A0[i, 1] + 6) * 12 + A0[i, 2] + 6] = 1
+        for a in range(i + 1, n0):
+            mark(A0, i, a, a + 1, n0, base, tab, gz, hy, out)
+    best = n0
+    B = A0.copy()
+    free0 = 0
+    for i in range(1728):
+        if base[i] == 0:
+            free0 += 1
+    if free0 == 0:
+        return best, B
+    if free0 == 1:
+        tries = 1
+    for _ in range(tries):
+        A = A0.copy()
+        blk = base.copy()
+        n = n0
+        while n < A.shape[0] - 1:
+            r = -1
+            c = 0
+            for i in range(1728):
+                if blk[i] == 0:
+                    c += 1
+                    if np.random.randint(0, c) == 0:
+                        r = i
+            if r < 0:
+                break
+            x = r // 144 - 6
+            y = (r // 12) % 12 - 6
+            z = r % 12 - 6
+            A[n, 0] = x
+            A[n, 1] = y
+            A[n, 2] = z
+            A[n, 3] = x * x + y * y + z * z
+            blk[r] = 1
+            n += 1
+            if c == 1:
+                break
+            for a in range(n - 1):
+                mark(A, n - 1, a, a + 1, n - 1, blk, tab, gz, hy, out)
+        if n > best:
+            best = n
+            B = A
+    return best, B
+
+
+@njit(cache=False)
+def verify_nb(A):
+    """count bad 5-subsets; A = int64 rows (x,y,z,norm)"""
+    n = A.shape[0]
+    bad = 0
+    for i in range(n):
+        for a in range(i + 1, n):
+            u = A[a] - A[i]
+            for b in range(a + 1, n):
+                v = A[b] - A[i]
+                m01 = u[0] * v[1] - u[1] * v[0]
+                m02 = u[0] * v[2] - u[2] * v[0]
+                m03 = u[0] * v[3] - u[3] * v[0]
+                m12 = u[1] * v[2] - u[2] * v[1]
+                m13 = u[1] * v[3] - u[3] * v[1]
+                m23 = u[2] * v[3] - u[3] * v[2]
+                for c in range(b + 1, n):
+                    w0 = A[c, 0] - A[i, 0]
+                    w1 = A[c, 1] - A[i, 1]
+                    w2 = A[c, 2] - A[i, 2]
+                    w3 = A[c, 3] - A[i, 3]
+                    N0 = w1 * m23 - w2 * m13 + w3 * m12
+                    N1 = -(w0 * m23 - w2 * m03 + w3 * m02)
+                    N2 = w0 * m13 - w1 * m03 + w3 * m01
+                    N3 = -(w0 * m12 - w1 * m02 + w2 * m01)
+                    for d in range(c + 1, n):
+                        if (N0 * (A[d, 0] - A[i, 0]) + N1 * (A[d, 1] - A[i, 1])
+                                + N2 * (A[d, 2] - A[i, 2])
+                                + N3 * (A[d, 3] - A[i, 3])) == 0:
+                            bad += 1
+    return bad
+
+
+def is_valid(pts):
+    pts = [tuple(int(v) for v in p) for p in pts]
+    if len(set(pts)) != len(pts):
+        return False
+    if any(v < 0 or v > 11 for p in pts for v in p):
+        return False
+    A = np.array([(x, y, z, x * x + y * y + z * z) for x, y, z in pts],
+                 np.int64)
+    return verify_nb(A) == 0
+
+
+def extend(pts, tries=8):
+    A = np.zeros((KMAX, 4), np.int64)
+    for i, (x, y, z) in enumerate(pts):
+        a, b, c = x - 6, y - 6, z - 6
+        A[i] = (a, b, c, a * a + b * b + c * c)
+    n, B = extend_nb(A, len(pts), tries)
+    return [[int(B[i, k]) + 6 for k in range(3)] for i in range(n)]
+
+
+def run(mode, tend, emit, max_iters=None, init=None, polish=True, floor=0):
+    P, oid, ban = make_orbits(mode)
+    N, g = P.shape[0], P.shape[1]
+    cur = np.full(KMAX, -1, np.int64)
+    slot_of = np.full(N, -1, np.int64)
+    cost = np.zeros(N, np.int64)
+    cost[ban] = BAN
+    cost1 = np.zeros(N, np.int64)
+    W = np.zeros((KMAX, N), np.int64)
+    tabuP = np.zeros(N, np.int64)
+    tabuS = np.zeros(KMAX, np.int64)
+    st = np.zeros(3, np.int64)
+    stall = 700 if g == 4 else 2000
+    total, K, tot_it = 0, 0, 0
+    best = floor
+    low = 10 ** 9
+    seen = set()
+    hist = {}
+    t_start = time.time()
+    t_pol = 0.0
+
+    def points(skip=-1):
+        return [[int(P[cur[s], j, k]) + 6 for k in range(3)]
+                for s in range(K) if s != skip for j in range(g)]
+
+    def add(r):
+        nonlocal K, total
+        K += 1
+        total = int(put(P, oid, r, K - 1, K, cur, slot_of, cost, cost1, W,
+                        total))
+
+    def grow():
+        nonlocal low
+        add(best_new(cost, slot_of))
+        tabuP[:] = 0
+        tabuS[:] = 0
+        st[:] = (0, total, 0)
+        low = total
+
+    def report(pts):
+        nonlocal best
+        if len(pts) > best:
+            best = len(pts)
+            emit(pts)
+
+    def handle(base, key):
+        nonlocal t_pol
+        if key in seen:
+            return
+        seen.add(key)
+        ext = extend(base) if len(base) >= 24 else base
+        n = len(ext)
+        hist[n] = hist.get(n, 0) + 1
+        report(ext)
+        if not polish or n < 33:
+            return
+        now = time.time()
+        if n < 34 and t_pol > 0.35 * (now - t_start):
+            return
+        its = 1200 if n >= 34 else 300
+        b = run(0, tend, emit, its, ext, False, best)[0]
+        best_seen(b)
+        if g == 4 and len(base) % 4 == 0:
+            b = run(2, tend, emit, its, base, False, best)[0]
+            best_seen(b)
+        t_pol += time.time() - now
+
+    def best_seen(b):
+        nonlocal best
+        best = max(best, b)
+
+    if init is not None:
+        ids = sorted(set(int(oid[x * 144 + y * 12 + z]) for x, y, z in init))
+        for r in ids:
+            add(r)
+        st[:] = (0, total, 0)
+        low = total
+    else:
+        grow()
+    while time.time() < tend:
+        code, total, s, used = chunk(P, oid, K, cur, slot_of, cost, cost1, W,
+                                     total, 50, tabuP, tabuS, st, stall)
+        total = int(total)
+        tot_it += int(used)
+        low = min(low, int(st[1]))
+        if code == 1:
+            key = tuple(sorted(int(v) for v in cur[:K]))
+            if g == 1:
+                report(points())
+            else:
+                handle(points(), key)
+            if K >= KMAX - 2:
+                break
+            grow()
+        elif code == 2:
+            key = tuple(sorted(int(cur[k]) for k in range(K) if k != s))
+            handle(points(s), key)
+        if max_iters is not None and tot_it >= max_iters:
+            break
+    return best, K * g, low // 12, tot_it, hist
+
+
+def worker(mode, seed, tend, q):
+    try:
+        seed_nb(seed)
+        res = run(mode, tend, lambda pts: q.put(("pts", mode, pts)))
+        q.put(("done", mode, res))
+    except Exception as e:
+        q.put(("err", mode, repr(e)))
+
+
+class Main:
+    best = 0
+
+    def save(self, pts, mode):
+        if len(pts) <= self.best:
+            return
+        if not is_valid(pts):
+            print("INVALID candidate from", NAMES[mode], len(pts), flush=True)
+            return
+        self.best = len(pts)
+        with open("candidate.tmp", "w") as f:
+            json.dump({"points": pts}, f)
+        os.replace("candidate.tmp", "candidate.json")
+        if self.best >= 30:
+            print("%.1fs best=%d mode=%s" % (time.time() - T0, self.best,
+                                             NAMES[mode]), flush=True)
+        if self.best >= 34:
+            print(pts, flush=True)
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    M = Main()
+    seed_nb((seed * 7 + 1) % (2 ** 31))
+    # compile everything before forking
+    for mode in (0, 2, 4):
+        run(mode, time.time() + 2.0,
+            lambda pts, mo=mode: M.save(pts, mo), max_iters=600, polish=False)
+    extend([[0, 0, 0], [1, 2, 5], [3, 1, 7], [8, 4, 2], [5, 9, 10]], 1)
+    print("compiled %.1fs best=%d" % (time.time() - T0, M.best), flush=True)
+    ctx = mp.get_context("fork")
+    q = ctx.Queue()
+    results = {}
+    cnt = [0]
+
+    def do_round(modes, tend):
+        procs = []
+        for mo in modes:
+            cnt[0] += 1
+            sd = (seed * 1000003 + 7919 * cnt[0] + 17) % (2 ** 31)
+            p = ctx.Process(target=worker, args=(mo, sd, tend, q))
+            p.daemon = True
+            p.start()
+            procs.append(p)
+        left = len(procs)
+        while left and time.time() < tend + 5:
+            try:
+                kind, mo, data = q.get(timeout=0.5)
+            except queue_mod.Empty:
+                continue
+            if kind == "pts":
+                M.save(data, mo)
+            elif kind == "done":
+                left -= 1
+                b, n, low, its, hist = data
+                print("%.1fs %s: valid=%d, at n=%d min conflict classes=%d, "
+                      "iters=%d, extended sizes=%s"
+                      % (time.time() - T0, NAMES[mo], b, n, low, its,
+                         sorted(hist.items())[-5:]), flush=True)
+                key = (n, -low, b)
+                if mo >= 4 and (mo not in results or key > results[mo]):
+                    results[mo] = key
+            else:
+                left -= 1
+                print("worker error", NAMES[mo], data, flush=True)
+        for p in procs:
+            p.join(timeout=0.5)
+            if p.is_alive():
+                p.terminate()
+
+    do_round([4, 5], time.time() + 45)
+    do_round([6, 1], time.time() + 45)
+    for frac in (0.5, 1.0):
+        order = sorted(results, key=lambda k: results[k], reverse=True)
+        if len(order) < 2:
+            order = (order + [m for m in (4, 5, 6) if m not in order])[:2]
+        now = time.time()
+        rem = T0 + END - now
+        if rem > 5:
+            do_round(order[:2], now + rem * frac)
+    print("FINAL best=%d time=%.1f" % (M.best, time.time() - T0), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER a6470d094363
+Program 2 finished. Exit status: ok. Run time: 283.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+5.9s best=32 mode=S4
+compiled 7.3s best=32
+52.4s S4: valid=32, at n=36 min conflict classes=2, iters=10028, extended sizes=[(12, 1), (16, 1), (20, 1), (28, 2), (32, 147)]
+52.4s D2: valid=32, at n=36 min conflict classes=5, iters=10108, extended sizes=[(16, 1), (20, 1), (26, 1), (28, 1), (32, 22)]
+97.5s inversion: valid=32, at n=34 min conflict classes=2, iters=15480, extended sizes=[(24, 1), (26, 1), (28, 1), (30, 1), (32, 1)]
+97.7s D2diag: valid=32, at n=36 min conflict classes=3, iters=9378, extended sizes=[(16, 1), (20, 1), (24, 1), (28, 1), (32, 77)]
+190.4s D2diag: valid=32, at n=36 min conflict classes=2, iters=20445, extended sizes=[(16, 1), (20, 1), (24, 1), (28, 1), (32, 161)]
+190.5s S4: valid=32, at n=36 min conflict classes=2, iters=20283, extended sizes=[(16, 1), (20, 1), (24, 1), (28, 1), (32, 289)]
+222.9s best=34 mode=S4
+[[0, 5, 2], [5, 11, 9], [11, 6, 2], [6, 0, 9], [0, 10, 8], [10, 11, 3], [11, 1, 8], [1, 0, 3], [3, 5, 9], [5, 8, 2], [8, 6, 9], [6, 3, 2], [1, 8, 8], [8, 10, 3], [10, 3, 8], [3, 1, 3], [1, 7, 11], [7, 10, 0], [10, 4, 11], [4, 1, 0], [0, 1, 1], [1, 11, 10], [11, 10, 1], [10, 0, 10], [0, 2, 10], [2, 11, 1], [11, 9, 10], [9, 0, 1], [2, 8, 0], [8, 9, 11], [9, 3, 0], [3, 2, 11], [6, 9, 7], [9, 5, 4]]
+283.0s S4: valid=34, at n=36 min conflict classes=1, iters=19721, extended sizes=[(20, 1), (28, 1), (29, 1), (32, 246), (34, 1)]
+283.1s D2diag: valid=32, at n=36 min conflict classes=2, iters=21080, extended sizes=[(16, 1), (20, 1), (26, 1), (28, 1), (32, 148)]
+FINAL best=34 time=283.1
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT a6470d094363

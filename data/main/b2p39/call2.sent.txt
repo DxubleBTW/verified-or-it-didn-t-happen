@@ -1,0 +1,547 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 39f616f748ad. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 39f616f748ad
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is 34. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 39f616f748ad
+This program runs a conflict-minimising search over sets of points. It uses the fact that five points lie on a common sphere or plane exactly when their lifted vectors (1, x, y, z, x²+y²+z²) are linearly dependent.
+
+- **Symmetry:** most runs restrict the set to pairs of points swapped by a 180° rotation or by central inversion, which shrinks the search. Other runs use no symmetry or polish the best set found so far.
+- **Search:** it alternates annealing and tabu moves, and also looks for a single extra point that extends a symmetric set.
+- **Checking:** every candidate is checked with exact integer arithmetic over all 5-subsets before it is written.
+- **Time limit:** it stops itself at about 280 seconds, inside the 300-second limit.
+
+I have not run it, so I don't know whether it reaches 34 or beats it. The log prints results per symmetry type and search mode, to guide the revised program.
+
+```python
+import sys, time, os, json
+T_START = time.time()
+import numpy as np
+import numba as nb
+import multiprocessing as mp
+
+LIMIT = 280.0
+
+
+@nb.njit
+def image(x, y, z, sym):
+    if sym == 1:
+        return 11 - x, 11 - y, 11 - z
+    if sym == 2:
+        return 11 - x, 11 - y, z
+    return 11 - x, z, y
+
+
+@nb.njit
+def update(cnt, pts, n, px, py, pz, sgn, nx):
+    """for all quadruples {p, 3 of pts}: cnt[v] += sgn if v on the surface"""
+    L = nx * 12
+    pw = px * px + py * py + pz * pz
+    d = np.empty((n, 4), np.int64)
+    for i in range(n):
+        x = pts[i, 0]
+        y = pts[i, 1]
+        z = pts[i, 2]
+        d[i, 0] = x - px
+        d[i, 1] = y - py
+        d[i, 2] = z - pz
+        d[i, 3] = x * x + y * y + z * z - pw
+    T = np.empty(L, np.int32)
+    B = np.empty(12, np.int32)
+    s32 = np.int32(sgn)
+    zero = np.int32(0)
+    for i in range(n):
+        a0, a1, a2, a3 = d[i, 0], d[i, 1], d[i, 2], d[i, 3]
+        for j in range(i + 1, n):
+            b0, b1, b2, b3 = d[j, 0], d[j, 1], d[j, 2], d[j, 3]
+            m01 = a0 * b1 - a1 * b0
+            m02 = a0 * b2 - a2 * b0
+            m03 = a0 * b3 - a3 * b0
+            m12 = a1 * b2 - a2 * b1
+            m13 = a1 * b3 - a3 * b1
+            m23 = a2 * b3 - a3 * b2
+            for k in range(j + 1, n):
+                c0, c1, c2, c3 = d[k, 0], d[k, 1], d[k, 2], d[k, 3]
+                n0 = -m12 * c3 + m13 * c2 - m23 * c1
+                n1 = m02 * c3 - m03 * c2 + m23 * c0
+                n2 = -m01 * c3 + m03 * c1 - m13 * c0
+                n3 = m01 * c2 - m02 * c1 + m12 * c0
+                for y in range(12):
+                    B[y] = n1 * (y - py) + n3 * (y * y - py * py)
+                for x in range(nx):
+                    ax = np.int32(n0 * (x - px) + n3 * (x * x - px * px))
+                    o = x * 12
+                    for y in range(12):
+                        T[o + y] = ax + B[y]
+                for z in range(12):
+                    c = np.int32(-(n2 * (z - pz) + n3 * (z * z - pz * pz)))
+                    row = cnt[z]
+                    for q in range(L):
+                        row[q] += s32 if T[q] == c else zero
+
+
+@nb.njit
+def update_pair(pc, pts, n, px, py, pz, sgn, nx, sym):
+    """triples {p, 2 of pts} together with the pair v, v'"""
+    N = nx * 144
+    pw = px * px + py * py + pz * pz
+    M = np.empty((6, N), np.int32)
+    q = 0
+    for z in range(12):
+        for x in range(nx):
+            for y in range(12):
+                X, Y, Z = image(x, y, z, sym)
+                c0 = x - px
+                c1 = y - py
+                c2 = z - pz
+                c3 = x * x + y * y + z * z - pw
+                e0 = X - px
+                e1 = Y - py
+                e2 = Z - pz
+                e3 = X * X + Y * Y + Z * Z - pw
+                M[0, q] = c2 * e3 - c3 * e2
+                M[1, q] = -(c1 * e3 - c3 * e1)
+                M[2, q] = c1 * e2 - c2 * e1
+                M[3, q] = c0 * e3 - c3 * e0
+                M[4, q] = -(c0 * e2 - c2 * e0)
+                M[5, q] = c0 * e1 - c1 * e0
+                q += 1
+    M0, M1, M2, M3, M4, M5 = M[0], M[1], M[2], M[3], M[4], M[5]
+    s32 = np.int32(sgn)
+    zero = np.int32(0)
+    for i in range(n):
+        x = pts[i, 0]
+        y = pts[i, 1]
+        z = pts[i, 2]
+        a0 = x - px
+        a1 = y - py
+        a2 = z - pz
+        a3 = x * x + y * y + z * z - pw
+        for j in range(i + 1, n):
+            x = pts[j, 0]
+            y = pts[j, 1]
+            z = pts[j, 2]
+            b0 = x - px
+            b1 = y - py
+            b2 = z - pz
+            b3 = x * x + y * y + z * z - pw
+            m0 = np.int32(a0 * b1 - a1 * b0)
+            m1 = np.int32(a0 * b2 - a2 * b0)
+            m2 = np.int32(a0 * b3 - a3 * b0)
+            m3 = np.int32(a1 * b2 - a2 * b1)
+            m4 = np.int32(a1 * b3 - a3 * b1)
+            m5 = np.int32(a2 * b3 - a3 * b2)
+            for q in range(N):
+                v = np.int32(m0 * M0[q] + m1 * M1[q] + m2 * M2[q]
+                             + m3 * M3[q] + m4 * M4[q] + m5 * M5[q])
+                pc[q] += s32 if v == 0 else zero
+
+
+@nb.njit
+def is_valid(pts, n):
+    """exact test of all 5-subsets"""
+    d = np.empty((n, 4), np.int64)
+    for p in range(n):
+        for i in range(p + 1, n):
+            for c in range(3):
+                d[i, c] = pts[i, c] - pts[p, c]
+            d[i, 3] = 0
+            for c in range(3):
+                d[i, 3] += pts[i, c] ** 2 - pts[p, c] ** 2
+        for i in range(p + 1, n):
+            a0, a1, a2, a3 = d[i, 0], d[i, 1], d[i, 2], d[i, 3]
+            for j in range(i + 1, n):
+                b0, b1, b2, b3 = d[j, 0], d[j, 1], d[j, 2], d[j, 3]
+                m01 = a0 * b1 - a1 * b0
+                m02 = a0 * b2 - a2 * b0
+                m03 = a0 * b3 - a3 * b0
+                m12 = a1 * b2 - a2 * b1
+                m13 = a1 * b3 - a3 * b1
+                m23 = a2 * b3 - a3 * b2
+                for k in range(j + 1, n):
+                    c0, c1, c2, c3 = d[k, 0], d[k, 1], d[k, 2], d[k, 3]
+                    n0 = -m12 * c3 + m13 * c2 - m23 * c1
+                    n1 = m02 * c3 - m03 * c2 + m23 * c0
+                    n2 = -m01 * c3 + m03 * c1 - m13 * c0
+                    n3 = m01 * c2 - m02 * c1 + m12 * c0
+                    for l in range(k + 1, n):
+                        if (n0 * d[l, 0] + n1 * d[l, 1]
+                                + n2 * d[l, 2] + n3 * d[l, 3]) == 0:
+                            return False
+    return True
+
+
+@nb.njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@nb.njit
+def c3(n):
+    return n * (n - 1) * (n - 2) // 6
+
+
+# st: 0 = number of orbits, 1 = E, 2 = step counter, 3 = best size,
+#     4 = size of set in out (0 if none), 5 = min E seen at current K
+@nb.njit
+def add_orbit(cnt, pc, pts, mem, born, inS, st, v, sym, nx):
+    K = st[0]
+    L = nx * 12
+    z = v // L
+    x = (v % L) // 12
+    y = v % 12
+    g = 1 if sym == 0 else 2
+    n = K * g
+    update(cnt, pts, n, x, y, z, 1, nx)
+    if sym:
+        update_pair(pc, pts, n, x, y, z, 1, nx, sym)
+    pts[n, 0] = x
+    pts[n, 1] = y
+    pts[n, 2] = z
+    if sym:
+        X, Y, Z = image(x, y, z, sym)
+        update(cnt, pts, n + 1, X, Y, Z, 1, nx)
+        update_pair(pc, pts, n + 1, X, Y, Z, 1, nx, sym)
+        pts[n + 1, 0] = X
+        pts[n + 1, 1] = Y
+        pts[n + 1, 2] = Z
+    mem[K] = v
+    born[K] = st[2]
+    inS[v] = 1
+    st[0] = K + 1
+
+
+@nb.njit
+def rem_orbit(cnt, pc, pts, mem, born, inS, st, i, sym, nx):
+    K = st[0] - 1
+    g = 1 if sym == 0 else 2
+    v = mem[i]
+    for h in range(g):
+        for c in range(3):
+            t = pts[i * g + h, c]
+            pts[i * g + h, c] = pts[K * g + h, c]
+            pts[K * g + h, c] = t
+    mem[i] = mem[K]
+    born[i] = born[K]
+    inS[v] = 0
+    for h in range(g - 1, -1, -1):
+        n = K * g + h
+        x, y, z = pts[n, 0], pts[n, 1], pts[n, 2]
+        update(cnt, pts, n, x, y, z, -1, nx)
+        if sym:
+            update_pair(pc, pts, n, x, y, z, -1, nx, sym)
+    st[0] = K
+    return v
+
+
+@nb.njit
+def record(cnt, pts, inS, st, out, sym, nx):
+    """current set is valid; store it, extended by a free single if any"""
+    g = 1 if sym == 0 else 2
+    n = st[0] * g
+    if n + 1 <= st[3]:
+        return
+    L = nx * 12
+    f = -1
+    for v in range(nx * 144):
+        if inS[v] == 0 and cnt[v // L, v % L] == 0:
+            f = v
+            break
+    m = n + (1 if f >= 0 else 0)
+    if m <= st[3]:
+        return
+    for i in range(n):
+        for c in range(3):
+            out[i, c] = pts[i, c]
+    if f >= 0:
+        out[n, 0] = (f % L) // 12
+        out[n, 1] = f % 12
+        out[n, 2] = f // L
+    st[3] = m
+    st[4] = m
+
+
+@nb.njit
+def choose(cnt, pc, inS, tabu, st, sym, nx, T, cost):
+    L = nx * 12
+    N = nx * 144
+    best = 1 << 40
+    for v in range(N):
+        if inS[v] or tabu[v] > st[2]:
+            cost[v] = 1 << 40
+            continue
+        c = np.int64(cnt[v // L, v % L])
+        if sym:
+            c = 2 * c + pc[v]
+        cost[v] = c
+        if c < best:
+            best = c
+    if T <= 0:
+        k = 0
+        r = -1
+        for v in range(N):
+            if cost[v] == best:
+                k += 1
+                if np.random.randint(k) == 0:
+                    r = v
+        return r
+    tot = 0.0
+    lim = best + 25 * T
+    for v in range(N):
+        if cost[v] <= lim:
+            tot += np.exp(-(cost[v] - best) / T)
+    u = np.random.random() * tot
+    r = -1
+    for v in range(N):
+        if cost[v] <= lim:
+            r = v
+            u -= np.exp(-(cost[v] - best) / T)
+            if u <= 0:
+                break
+    return r
+
+
+@nb.njit
+def grow(cnt, pc, pts, mem, born, inS, tabu, st, sym, nx, T, cost):
+    v = choose(cnt, pc, inS, tabu, st, sym, nx, T, cost)
+    st[1] += cost[v]
+    add_orbit(cnt, pc, pts, mem, born, inS, st, v, sym, nx)
+    st[5] = st[1]
+
+
+@nb.njit
+def run(cnt, pc, pts, mem, born, inS, tabu, st, out, sym, nx, mode, T, steps, cost):
+    """returns 1 if a conflict-free set at the current K was reached"""
+    g = 1 if sym == 0 else 2
+    L = nx * 12
+    mc = np.empty(64, np.int64)
+    for _ in range(steps):
+        if st[1] == 0:
+            record(cnt, pts, inS, st, out, sym, nx)
+            return 1
+        st[2] += 1
+        K = st[0]
+        n = K * g
+        for i in range(K):
+            v = mem[i]
+            c = cnt[v // L, v % L] - c3(n - 1)
+            if sym:
+                c = 2 * c - (pc[v] - (c3(n) - c3(n - 2)))
+            mc[i] = c
+        if mode == 1 or np.random.random() < 0.05:
+            i = np.random.randint(K)
+        else:
+            i = -1
+            bs = -1.0
+            for j in range(K):
+                if st[2] - born[j] <= K // 4:
+                    continue
+                s = mc[j] + np.random.random()
+                if s > bs:
+                    bs = s
+                    i = j
+            if i < 0:
+                i = np.random.randint(K)
+        st[1] -= mc[i]
+        u = rem_orbit(cnt, pc, pts, mem, born, inS, st, i, sym, nx)
+        if st[1] == 0:
+            record(cnt, pts, inS, st, out, sym, nx)
+        if mode == 0:
+            tabu[u] = st[2] + 5 + np.random.randint(15)
+            v = choose(cnt, pc, inS, tabu, st, sym, nx, 0.0, cost)
+        else:
+            v = choose(cnt, pc, inS, tabu, st, sym, nx, T, cost)
+        st[1] += cost[v]
+        add_orbit(cnt, pc, pts, mem, born, inS, st, v, sym, nx)
+        if st[1] < st[5]:
+            st[5] = st[1]
+        if st[4] > 0:
+            return 2
+    if st[1] == 0:
+        record(cnt, pts, inS, st, out, sym, nx)
+        return 1
+    return 0
+
+
+def save(P, shared, lock, tag):
+    P = np.array(P, dtype=np.int64)
+    n = len(P)
+    if len(set(map(tuple, P.tolist()))) != n or P.min() < 0 or P.max() > 11:
+        print("BAD candidate (dups/range)", tag, flush=True)
+        return
+    if not is_valid(P, n):
+        print("BAD candidate (invalid)", tag, n, flush=True)
+        return
+    with lock:
+        if n > shared[0]:
+            tmp = "candidate_%d.tmp" % os.getpid()
+            with open(tmp, "w") as f:
+                json.dump({"points": P.tolist()}, f)
+            os.replace(tmp, "candidate.json")
+            shared[0] = n
+            for i in range(n):
+                for c in range(3):
+                    shared[1 + 3 * i + c] = int(P[i, c])
+            if n >= 30:
+                print("[%.0fs] NEW BEST %d %s" % (time.time() - T_START, n, tag),
+                      flush=True)
+
+
+def segment(sym, mode, dur, K0, shared, lock, init=None, Tr=None, deadline=None):
+    nx = 12 if sym == 0 else 6
+    N = nx * 144
+    cnt = np.zeros((12, nx * 12), np.int32)
+    pc = np.zeros(N, np.int32)
+    pts = np.zeros((128, 3), np.int64)
+    mem = np.zeros(64, np.int64)
+    born = np.zeros(64, np.int64)
+    inS = np.zeros(N, np.int64)
+    tabu = np.zeros(N, np.int64)
+    cost = np.zeros(N, np.int64)
+    out = np.zeros((128, 3), np.int64)
+    st = np.zeros(8, np.int64)
+    st[3] = shared[0]
+    g = 1 if sym == 0 else 2
+    if Tr is None:
+        Tr = (1.8 * g, 0.35 * g)
+    if init is not None:
+        for x, y, z in init:
+            add_orbit(cnt, pc, pts, mem, born, inS, st,
+                      int(z * nx * 12 + x * 12 + y), sym, nx)
+        grow(cnt, pc, pts, mem, born, inS, tabu, st, sym, nx, Tr[0], cost)
+    else:
+        while st[0] < K0:
+            grow(cnt, pc, pts, mem, born, inS, tabu, st, sym, nx, 1.0 * g, cost)
+    t0 = time.time()
+    end = min(t0 + dur, deadline)
+    maxK = 0
+    tag = "sym%d mode%d%s" % (sym, mode, " polish" if init is not None else "")
+    while True:
+        now = time.time()
+        if now >= end:
+            break
+        fr = (now - t0) / dur
+        T = Tr[0] * (Tr[1] / Tr[0]) ** fr
+        r = run(cnt, pc, pts, mem, born, inS, tabu, st, out, sym, nx, mode, T,
+                40, cost)
+        if st[4] > 0:
+            save(out[:st[4]].copy(), shared, lock, tag)
+            st[4] = 0
+        st[3] = max(st[3], shared[0])
+        if r == 1:
+            maxK = max(maxK, int(st[0]))
+            grow(cnt, pc, pts, mem, born, inS, tabu, st, sym, nx, T, cost)
+    print("[%.0fs] %s: valid %d, minE at %d = %d, steps %d"
+          % (time.time() - T_START, tag, maxK * g, st[0] * g, st[5], st[2]),
+          flush=True)
+
+
+def worker(w, seed, shared, lock):
+    s = (seed * 1000003 + 7919 * w + 17) % (2 ** 31 - 1)
+    seed_nb(s)
+    deadline = T_START + LIMIT
+    cfg = [(1, 1), (2, 1), (3, 1), (1, 0), (2, 0), (3, 0), (0, 1), (-1, 1)]
+    i = 4 * w
+    try:
+        while time.time() < deadline - 2:
+            sym, mode = cfg[i % len(cfg)]
+            i += 1
+            if sym == -1:
+                with lock:
+                    n = shared[0]
+                    init = [tuple(shared[1 + 3 * a + c] for c in range(3))
+                            for a in range(n)]
+                if n < 25:
+                    continue
+                segment(0, 1, 15.0, 0, shared, lock, init, (0.6, 0.3), deadline)
+            else:
+                segment(sym, mode, 20.0, 28 if sym == 0 else 14,
+                        shared, lock, None, None, deadline)
+    except Exception as e:
+        print("worker error", w, repr(e), flush=True)
+
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    ctx = mp.get_context("fork")
+    lock = ctx.Lock()
+    shared = ctx.Array("i", 1 + 3 * 128, lock=False)
+    seed_nb(seed % (2 ** 31 - 1))
+    # compile everything before forking; this also writes an early file
+    far = time.time() + 1000
+    segment(1, 1, 0.5, 8, shared, lock, None, None, far)
+    segment(0, 1, 0.5, 14, shared, lock, None, None, far)
+    print("compiled at %.1fs, best %d" % (time.time() - T_START, shared[0]),
+          flush=True)
+    ps = [ctx.Process(target=worker, args=(w, seed, shared, lock))
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    for p in ps:
+        p.join(max(0.1, T_START + LIMIT + 8 - time.time()))
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    n = shared[0]
+    P = [[shared[1 + 3 * a + c] for c in range(3)] for a in range(n)]
+    print("FINAL", n, "valid", bool(is_valid(np.array(P, dtype=np.int64), n)))
+    print(json.dumps(P))
+
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 39f616f748ad
+Program 1 finished. Exit status: ok. Run time: 280.3 s. candidate.json written: yes. Last 4,000 characters of output:
+
+[5s] sym1 mode1: valid 0, minE at 16 = 2, steps 3
+[6s] sym0 mode1: valid 29, minE at 30 = 1, steps 1555
+compiled at 5.9s, best 29
+[6s] NEW BEST 30 sym2 mode0
+[7s] NEW BEST 31 sym2 mode0
+[7s] NEW BEST 32 sym2 mode0
+[26s] sym1 mode1: valid 32, minE at 34 = 8, steps 13690
+[26s] sym2 mode0: valid 32, minE at 34 = 8, steps 10102
+[46s] sym2 mode1: valid 32, minE at 34 = 6, steps 13542
+[46s] sym3 mode0: valid 32, minE at 34 = 2, steps 10274
+[66s] sym3 mode1: valid 30, minE at 32 = 2, steps 13664
+[66s] sym0 mode1: valid 30, minE at 31 = 1, steps 26038
+[81s] sym0 mode1 polish: valid 0, minE at 33 = 4, steps 12120
+[86s] sym1 mode0: valid 32, minE at 34 = 6, steps 10149
+[101s] sym1 mode1: valid 30, minE at 32 = 4, steps 13011
+[106s] sym2 mode0: valid 32, minE at 34 = 8, steps 10060
+[121s] sym2 mode1: valid 30, minE at 32 = 2, steps 14687
+[126s] sym3 mode0: valid 32, minE at 34 = 4, steps 10927
+[141s] sym3 mode1: valid 30, minE at 32 = 2, steps 14935
+[146s] sym0 mode1: valid 31, minE at 32 = 3, steps 26590
+[161s] sym1 mode0: valid 32, minE at 34 = 8, steps 11202
+[161s] sym0 mode1 polish: valid 0, minE at 33 = 3, steps 12960
+[181s] sym2 mode0: valid 32, minE at 34 = 8, steps 9921
+[181s] sym1 mode1: valid 30, minE at 32 = 2, steps 13171
+[201s] sym3 mode0: valid 32, minE at 34 = 6, steps 11175
+[201s] sym2 mode1: valid 30, minE at 32 = 2, steps 14095
+[221s] sym3 mode1: valid 30, minE at 32 = 2, steps 13900
+[221s] sym0 mode1: valid 32, minE at 33 = 2, steps 25706
+[236s] sym0 mode1 polish: valid 0, minE at 33 = 3, steps 11920
+[241s] sym1 mode0: valid 32, minE at 34 = 8, steps 9748
+[256s] sym1 mode1: valid 30, minE at 32 = 2, steps 12498
+[261s] sym2 mode0: valid 32, minE at 34 = 6, steps 10253
+[276s] sym2 mode1: valid 30, minE at 32 = 2, steps 12343
+[280s] sym3 mode1: valid 28, minE at 30 = 16, steps 2763
+[280s] sym3 mode0: valid 32, minE at 34 = 8, steps 8924
+FINAL 32 valid True
+[[5, 9, 11], [6, 2, 11], [0, 2, 10], [11, 9, 10], [4, 7, 7], [7, 4, 7], [3, 1, 11], [8, 10, 11], [5, 3, 9], [6, 8, 9], [3, 0, 2], [8, 11, 2], [1, 0, 9], [10, 11, 9], [4, 4, 2], [7, 7, 2], [5, 11, 7], [6, 0, 7], [0, 3, 0], [11, 8, 0], [3, 10, 3], [8, 1, 3], [0, 9, 8], [11, 2, 8], [2, 10, 1], [9, 1, 1], [1, 11, 8], [10, 0, 8], [3, 5, 0], [8, 6, 0], [4, 3, 1], [7, 8, 1]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 39f616f748ad

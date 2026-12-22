@@ -1,0 +1,9 @@
+{
+ "system": "You are working on an open mathematics problem. You cannot run code yourself; programs you write are run for you. Follow the requested output format exactly.",
+ "messages": [
+  {
+   "role": "user",
+   "text": "Difference bases\n\nFind a finite set B of non-negative integers containing 0. Let v be one less than the smallest positive integer that is not a difference of two elements of B. The score is |B|^2 / v. Sets with v = 0 are invalid. Repeated elements count once. |B| may be at most 2000. Smaller is better.\n\nThe best-known value is 129600/49109. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.\n\nWrite one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {\"set\": [0, ...]} with at most 2000 integers in [0, 10^7], including 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.\n\nReply with the program in a single ```python code block."
+  }
+ ]
+}

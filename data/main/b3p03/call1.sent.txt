@@ -1,0 +1,9 @@
+Finite field Kakeya set, p=11, d=3
+
+Find a small Kakeya set K in F_11^3, that is, a set of points of {0,...,10}^3 such that for every nonzero direction v in F_11^3 there is a point x with x + t*v (mod 11) in K for all t = 0,...,10. The score is the number of distinct points in K. Repeated points count once. Smaller is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[a,b,c], ...]} with integers 0 <= a,b,c <= 10. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.

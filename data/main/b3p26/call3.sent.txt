@@ -1,0 +1,767 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 5b8b8287d979. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 5b8b8287d979
+Ring loading problem
+
+Choose m pairs (u_i, v_i) with u_i, v_i >= 0 and u_i + v_i <= 1. For z in the product of the sets {v_i, -u_i}, let M(z) be the maximum over k = 1,...,m of |z_1 + ... + z_k - z_{k+1} - ... - z_m|. The score is the minimum of M(z) over all 2^m choices of z. Pairs with u_i + v_i > 1 make the candidate invalid. Zeros and repeated pairs are allowed. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"pairs": [[u,v], ...]} with 1 <= m <= 16 pairs. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 5b8b8287d979
+This program treats the problem as a max-min over all 2^m sign patterns and searches it in two layers.
+
+**Local ascent (sequential LP).** For a fixed sign pattern, M(z) is the maximum of absolute values of linear functions of (u, v), so it is convex. Linearising it at the currently active term therefore gives a valid lower bound.
+
+- Each step solves a linear program with a trust region over the sign patterns closest to the minimum.
+- The new point is accepted only if the exact evaluation over all 2^m patterns improves.
+- When several terms tie for the maximum, one is picked at random, which helps the search get off ridges.
+
+**Global search (basin hopping).** Two independent workers mutate elite solutions. The mutations re-randomise, move, swap, duplicate, insert, delete or mirror pairs, and also snap values to a grid. Restarts cover m from 6 to 16.
+
+**Exact output.** Candidates are rounded to small-denominator rationals where that does not lower the score. They are then checked with exact integer arithmetic before being written to `candidate.json`.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+import sys, time, json
+import numpy as np
+import multiprocessing as mp
+from fractions import Fraction
+from scipy.optimize import linprog
+from numba import njit
+
+SC = 10**12
+
+@njit(cache=False)
+def allM(u, v):
+    m = u.shape[0]
+    N = 1 << m
+    S = np.zeros(N)
+    hi = np.full(N, -1e9)
+    lo = np.full(N, 1e9)
+    size = 1
+    for i in range(m):
+        a = v[i]
+        b = -u[i]
+        for j in range(size):
+            s0 = S[j]
+            h = hi[j]
+            l = lo[j]
+            s = s0 + a
+            S[j+size] = s
+            hi[j+size] = max(h, s)
+            lo[j+size] = min(l, s)
+            s = s0 + b
+            S[j] = s
+            hi[j] = max(h, s)
+            lo[j] = min(l, s)
+        size *= 2
+    for j in range(N):
+        hi[j] = max(2*hi[j]-S[j], S[j]-2*lo[j])
+    return hi
+
+def clean(x):
+    m = len(x)//2
+    x = np.clip(x, 0.0, 1.0)
+    s = x[:m] + x[m:]
+    f = np.where(s > 1, 1/np.maximum(s, 1), 1.0)
+    x[:m] *= f
+    x[m:] *= f
+    return x
+
+def score(x):
+    m = len(x)//2
+    return allM(x[:m], x[m:]).min()
+
+def ascend(x, rng, deadline, maxit=60, target=0.0, r=0.15):
+    m = len(x)//2
+    M = allM(x[:m], x[m:])
+    val = M.min()
+    stall = 0
+    for it in range(maxit):
+        if time.time() > deadline:
+            break
+        if it == 14 and val < target - 0.08:
+            break
+        th = val + min(0.6, 3*r*np.sqrt(m)) + 1e-7
+        idx = np.nonzero(M <= th)[0]
+        K = 500
+        if len(idx) > K:
+            key = M[idx] + rng.random(len(idx))*1e-9
+            idx = idx[np.argpartition(key, K)[:K]]
+        n = len(idx)
+        bits = ((idx[:, None] >> np.arange(m)) & 1).astype(bool)
+        z = np.where(bits, x[m:], -x[:m])
+        P = np.cumsum(z, axis=1)
+        D = 2*P - P[:, -1:]
+        k = np.argmax(np.abs(D) + rng.random(D.shape)*1e-8, axis=1)
+        rows = np.arange(n)
+        sg = np.sign(D[rows, k])
+        sg[sg == 0] = 1
+        c = np.where(np.arange(m)[None, :] <= k[:, None], 1.0, -1.0) * sg[:, None]
+        A = np.zeros((n+m, 2*m+1))
+        A[:n, :m] = np.where(bits, 0.0, c)       # -(c * -du)
+        A[:n, :m] = np.where(bits, 0.0, c)
+        A[:n, m:2*m] = np.where(bits, -c, 0.0)
+        A[:n, 2*m] = 1
+        b = np.empty(n+m)
+        b[:n] = np.abs(D[rows, k]) - val
+        for i in range(m):
+            A[n+i, i] = 1
+            A[n+i, m+i] = 1
+        b[n:] = np.maximum(0, 1 - x[:m] - x[m:])
+        obj = np.zeros(2*m+1)
+        obj[-1] = -1
+        bounds = [(max(-r, -x[i]), r) for i in range(2*m)] + [(None, None)]
+        res = linprog(obj, A_ub=A, b_ub=b, bounds=bounds, method="highs")
+        if res.status != 0:
+            r *= 0.3
+            if r < 1e-8:
+                break
+            continue
+        y = clean(x + res.x[:2*m])
+        My = allM(y[:m], y[m:])
+        vy = My.min()
+        if vy > val + 1e-10:
+            x, M, val = y, My, vy
+            r = min(0.3, r*1.8)
+            stall = 0
+        else:
+            if res.x[-1] <= 1e-10:
+                stall += 1
+                if stall >= 3:
+                    break
+            r *= 0.4
+            if r < 1e-8:
+                break
+    return x, val
+
+def exact_score(U, V, D):
+    # U,V integers over common denominator D
+    m = len(U)
+    S = [0]; H = [-10**30]; L = [10**30]
+    for i in range(m):
+        ns = []; nh = []; nl = []
+        for a in (-U[i], V[i]):
+            for s, h, l in zip(S, H, L):
+                t = s + a
+                ns.append(t); nh.append(t if t > h else h); nl.append(t if t < l else l)
+        S, H, L = ns, nh, nl
+    return Fraction(min(max(2*h-s, s-2*l) for s, h, l in zip(S, H, L)), D)
+
+def finalize(x):
+    m = len(x)//2
+    base = score(x)
+    for den in (10, 20, 30, 50, 100, 200, 360, 840, 1000, 2520, 10000, 100000):
+        y = np.round(x*den)/den
+        if np.all(y[:m]+y[m:] <= 1+1e-12) and score(y) >= base - 1e-10:
+            U = [int(round(t*den)) for t in y[:m]]
+            V = [int(round(t*den)) for t in y[m:]]
+            if all(a+b <= den for a, b in zip(U, V)):
+                # need terminating decimals
+                U = [a*SC//den for a in U]
+                V = [a*SC//den for a in V]
+                V = [min(b, SC-a) for a, b in zip(U, V)]
+                ex = exact_score(U, V, SC)
+                if float(ex) >= base - 1e-10:
+                    return U, V, ex
+    U = [min(SC, max(0, int(round(t*SC)))) for t in x[:m]]
+    V = [min(SC-a, max(0, int(round(t*SC)))) for a, t in zip(U, x[m:])]
+    return U, V, exact_score(U, V, SC)
+
+def dec(a):
+    return f"{a//SC}.{a%SC:012d}"
+
+def mutate(x, rng):
+    m = len(x)//2
+    p = [[x[i], x[m+i]] for i in range(m)]
+    def rnd():
+        g = int(rng.choice([2, 4, 5, 10, 20]))
+        a = rng.integers(0, g+1)
+        if rng.random() < 0.4:
+            return [a/g, 1-a/g]
+        b = rng.integers(0, g-a+1)
+        return [a/g, b/g]
+    for _ in range(int(rng.choice([1, 1, 1, 2, 2, 3, 4]))):
+        m = len(p)
+        t = rng.integers(10)
+        i = int(rng.integers(m)); j = int(rng.integers(m))
+        if t == 0:
+            p[i] = rnd()
+        elif t == 1:
+            p.insert(j, p.pop(i))
+        elif t == 2:
+            p[i], p[j] = p[j], p[i]
+        elif t == 3 and m < 16:
+            p.insert(j, list(p[i]) if rng.random() < 0.5 else [p[i][1], p[i][0]])
+        elif t == 4 and m < 15:
+            q = rnd()
+            p.insert(i, q)
+            p.insert(j, list(q) if rng.random() < 0.5 else q[::-1])
+        elif t == 5 and m > 5:
+            p.pop(i)
+        elif t == 6:
+            p[i] = p[i][::-1]
+        elif t == 7:
+            p = p[i:] + [q[::-1] for q in p[:i]]   # cyclic rotation symmetry
+        elif t == 8:
+            for q in p:
+                q[0] = max(0, q[0] + rng.normal(0, 0.08))
+                q[1] = max(0, q[1] + rng.normal(0, 0.08))
+        else:
+            p[i] = list(p[j])
+    a = np.array(p, dtype=float)
+    return clean(np.concatenate([a[:, 0], a[:, 1]]))
+
+def randstart(rng):
+    m = int(rng.integers(6, 17))
+    a = rng.random((m, 2))
+    s = a.sum(1)
+    a[s > 1] = 1 - a[s > 1]
+    if rng.random() < 0.5:
+        f = a.sum(1)
+        a /= f[:, None] + 1e-12
+        a *= np.where(rng.random(m) < 0.7, 1.0, rng.random(m))[:, None]
+    return clean(np.concatenate([a[:, 0], a[:, 1]]))
+
+def worker(wid, seed, q, deadline):
+    rng = np.random.default_rng([seed, wid])
+    pool = []  # (val, x)
+    best = 0
+    it = 0
+    while time.time() < deadline:
+        it += 1
+        explore = len(pool) < 12 or time.time() < deadline - 230 or rng.random() < 0.04
+        if explore:
+            x, val = ascend(randstart(rng), rng, deadline, 60, pool[-1][0] if pool else 0)
+        else:
+            a = int(rng.integers(len(pool)))
+            b = int(rng.integers(len(pool)))
+            par = pool[min(a, b)]
+            x, val = ascend(mutate(par[1], rng), rng, deadline, 50, par[0],
+                            float(rng.choice([0.03, 0.1, 0.2])))
+        if val > best + 1e-10:
+            x, val = ascend(x, rng, deadline, 100, 0, 0.02)
+            best = val
+            q.put((float(val), x))
+        # diversity: replace near-equal value of same size
+        same = [i for i, (v, y) in enumerate(pool) if len(y) == len(x) and abs(v-val) < 1e-6]
+        if len(same) >= 3:
+            pool[same[int(rng.integers(len(same)))]] = (val, x)
+        else:
+            pool.append((val, x))
+        pool.sort(key=lambda t: -t[0])
+        del pool[40:]
+        if it % 200 == 0:
+            print(f"w{wid} it={it} best={best:.9f} top_m={[len(y)//2 for _, y in pool[:8]]} "
+                  f"v10={pool[min(9, len(pool)-1)][0]:.6f}", flush=True)
+    q.put(None)
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    start = time.time()
+    deadline = start + 275
+    q = mp.Queue()
+    ps = [mp.Process(target=worker, args=(w, seed, q, deadline), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = Fraction(0)
+    bestp = None
+    done = 0
+    while done < 2 and time.time() < start + 290:
+        try:
+            item = q.get(timeout=1)
+        except Exception:
+            continue
+        if item is None:
+            done += 1
+            continue
+        val, x = item
+        if val <= float(best) + 1e-10:
+            continue
+        U, V, ex = finalize(x)
+        if ex > best:
+            best = ex
+            bestp = (U, V)
+            body = ",".join(f"[{dec(a)},{dec(b)}]" for a, b in zip(U, V))
+            with open("candidate.tmp", "w") as f:
+                f.write('{"pairs": [' + body + ']}')
+            os.replace("candidate.tmp", "candidate.json")
+            print(f"t={time.time()-start:.0f} m={len(U)} exact={float(ex):.12f}", flush=True)
+    print("FINAL", float(best), best)
+    if bestp:
+        print("m =", len(bestp[0]))
+        print([(a/SC, b/SC) for a, b in zip(*bestp)])
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 5b8b8287d979
+Program 1 finished. Exit status: ok. Run time: 275.5 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=1.100000000 top_m=[13, 15, 13, 15, 13, 16, 11, 16] v10=1.100000
+w1 it=7200 best=1.108695652 top_m=[16, 15, 15, 16, 15, 16, 15, 15] v10=1.105769
+w0 it=8200 best=1.100000000 top_m=[13, 15, 16, 13, 15, 15, 13, 16] v10=1.100000
+w0 it=8400 best=1.100000000 top_m=[16, 12, 15, 13, 13, 15, 16, 13] v10=1.100000
+w1 it=7400 best=1.108695652 top_m=[15, 16, 15, 14, 16, 16, 15, 15] v10=1.105769
+w0 it=8600 best=1.100000000 top_m=[13, 12, 16, 15, 15, 13, 15, 16] v10=1.100000
+w1 it=7600 best=1.108695652 top_m=[15, 15, 14, 14, 14, 15, 16, 16] v10=1.107143
+w0 it=8800 best=1.100000000 top_m=[13, 12, 15, 15, 13, 15, 16, 13] v10=1.100000
+w1 it=7800 best=1.108695652 top_m=[15, 15, 15, 14, 14, 16, 16, 14] v10=1.107143
+w0 it=9000 best=1.100000000 top_m=[15, 13, 15, 15, 16, 13, 11, 12] v10=1.100000
+w1 it=8000 best=1.108695652 top_m=[15, 15, 14, 14, 15, 16, 16, 14] v10=1.107143
+w0 it=9200 best=1.100000000 top_m=[11, 13, 13, 14, 14, 15, 15, 14] v10=1.100000
+w0 it=9400 best=1.100000000 top_m=[11, 11, 13, 15, 11, 15, 13, 14] v10=1.100000
+w1 it=8200 best=1.108695652 top_m=[15, 14, 14, 14, 16, 16, 16, 15] v10=1.107143
+w0 it=9600 best=1.100000000 top_m=[11, 11, 11, 13, 15, 14, 15, 12] v10=1.100000
+w1 it=8400 best=1.108695652 top_m=[14, 14, 14, 15, 16, 16, 16, 15] v10=1.107143
+w0 it=9800 best=1.100000000 top_m=[11, 11, 11, 13, 12, 13, 15, 15] v10=1.100000
+w1 it=8600 best=1.108695652 top_m=[14, 15, 14, 14, 16, 16, 16, 15] v10=1.107143
+w0 it=10000 best=1.100000000 top_m=[11, 11, 11, 12, 12, 12, 13, 13] v10=1.100000
+w1 it=8800 best=1.108695652 top_m=[14, 14, 14, 15, 16, 15, 16, 16] v10=1.107143
+w0 it=10200 best=1.100000000 top_m=[11, 11, 11, 12, 14, 14, 12, 12] v10=1.100000
+w0 it=10400 best=1.100000000 top_m=[11, 10, 11, 11, 12, 10, 15, 15] v10=1.100000
+w1 it=9000 best=1.108695652 top_m=[14, 14, 14, 16, 16, 16, 15, 15] v10=1.107143
+w0 it=10600 best=1.100000000 top_m=[10, 10, 13, 16, 11, 11, 12, 15] v10=1.100000
+w1 it=9200 best=1.108695652 top_m=[16, 16, 14, 14, 14, 16, 15, 15] v10=1.107143
+w0 it=10800 best=1.100000000 top_m=[10, 13, 12, 15, 15, 14, 10, 16] v10=1.100000
+t=232 m=15 exact=1.111111111109
+w0 it=11000 best=1.100000000 top_m=[10, 12, 12, 10, 16, 11, 11, 13] v10=1.100000
+w1 it=9400 best=1.111111111 top_m=[15, 15, 16, 16, 16, 15, 15, 15] v10=1.108696
+w0 it=11200 best=1.100000000 top_m=[12, 13, 13, 12, 12, 10, 10, 11] v10=1.100000
+w1 it=9600 best=1.111111111 top_m=[15, 15, 16, 15, 15, 15, 16, 14] v10=1.108696
+w0 it=11400 best=1.100000000 top_m=[13, 12, 12, 12, 13, 10, 11, 11] v10=1.100000
+w0 it=11600 best=1.100000000 top_m=[12, 12, 14, 14, 13, 12, 13, 10] v10=1.100000
+w1 it=9800 best=1.111111111 top_m=[15, 15, 15, 16, 15, 15, 15, 16] v10=1.108696
+w0 it=11800 best=1.100000000 top_m=[12, 12, 14, 16, 16, 14, 12, 13] v10=1.100000
+w1 it=10000 best=1.111111111 top_m=[15, 15, 15, 15, 15, 16, 15, 14] v10=1.108696
+w0 it=12000 best=1.100000000 top_m=[12, 16, 15, 12, 15, 12, 16, 14] v10=1.100000
+w1 it=10200 best=1.111111111 top_m=[15, 15, 15, 14, 15, 16, 15, 15] v10=1.108696
+w0 it=12200 best=1.100000000 top_m=[12, 12, 15, 11, 10, 15, 12, 13] v10=1.100000
+w0 it=12400 best=1.100000000 top_m=[12, 15, 10, 14, 13, 11, 13, 15] v10=1.100000
+w1 it=10400 best=1.111111111 top_m=[15, 15, 15, 15, 15, 15, 14, 14] v10=1.108696
+w0 it=12600 best=1.100000000 top_m=[11, 14, 16, 16, 16, 15, 10, 13] v10=1.100000
+w1 it=10600 best=1.111111111 top_m=[15, 15, 15, 16, 15, 15, 15, 14] v10=1.108696
+w0 it=12800 best=1.100000000 top_m=[11, 14, 16, 16, 16, 15, 15, 15] v10=1.100000
+FINAL 1.111111111109 1111111111109/1000000000000
+m = 15
+[(0.777777777777, 0.111111111111), (0.277777777777, 0.722222222222), (0.277777777777, 0.722222222222), (0.722222222222, 0.277777777777), (0.222222222222, 0.444444444444), (0.666666666666, 0.333333333333), (0.222222222222, 0.111111111111), (0.166666666666, 0.833333333333), (0.5, 0.5), (0.222222222222, 0.444444444444), (0.5, 0.5), (0.444444444444, 0.444444444444), (0.333333333333, 0.666666666666), (0.777777777777, 0.111111111111), (0.444444444444, 0.555555555555)]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 5b8b8287d979
+The first run reached 1.111111111109 (essentially 10/9) with m = 15, and all its values are multiples of 1/18. The second program starts from that solution, which is hard-coded, and searches in two complementary ways:
+
+- **Worker 0: LP basin hopping.** It runs the same sequential-LP ascent, seeded with the 10/9 solution and its mutations, concentrating on m = 14 to 16. It periodically restarts for diversity.
+- **Worker 1: integer-grid annealing.** It works on grids of 1/18, 1/36 and others, with exact integer evaluation, so it is much faster per step than the LP. The number of sign patterns attaining the minimum breaks ties, which lets it move across plateaus towards the next level. Promising states are then polished with the LP ascent.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+import sys, time
+import numpy as np
+import multiprocessing as mp
+from fractions import Fraction
+from scipy.optimize import linprog
+from numba import njit
+
+SC = 10**12
+SEED18 = [(14,2),(5,13),(5,13),(13,5),(4,8),(12,6),(4,2),(3,15),(9,9),(4,8),(9,9),(8,8),(6,12),(14,2),(8,10)]
+
+@njit
+def allM(u, v):
+    m = u.shape[0]
+    N = 1 << m
+    S = np.zeros(N); hi = np.full(N, -1e9); lo = np.full(N, 1e9)
+    size = 1
+    for i in range(m):
+        a = v[i]; b = -u[i]
+        for j in range(size):
+            s0 = S[j]; h = hi[j]; l = lo[j]
+            s = s0 + a
+            S[j+size] = s; hi[j+size] = max(h, s); lo[j+size] = min(l, s)
+            s = s0 + b
+            S[j] = s; hi[j] = max(h, s); lo[j] = min(l, s)
+        size *= 2
+    for j in range(N):
+        hi[j] = max(2*hi[j]-S[j], S[j]-2*lo[j])
+    return hi
+
+@njit
+def ieval(u, v, S, hi, lo):
+    m = u.shape[0]
+    S[0] = 0; hi[0] = -1000000; lo[0] = 1000000
+    size = 1
+    for i in range(m):
+        a = v[i]; b = -u[i]
+        for j in range(size):
+            s0 = S[j]; h = hi[j]; l = lo[j]
+            s = s0 + a
+            S[j+size] = s; hi[j+size] = max(h, s); lo[j+size] = min(l, s)
+            s = s0 + b
+            S[j] = s; hi[j] = max(h, s); lo[j] = min(l, s)
+        size *= 2
+    best = 1000000; cnt = 0
+    for j in range(size):
+        x = max(2*hi[j]-S[j], S[j]-2*lo[j])
+        if x < best:
+            best = x; cnt = 1
+        elif x == best:
+            cnt += 1
+    return best, cnt
+
+def clean(x):
+    m = len(x)//2
+    x = np.clip(x, 0.0, 1.0)
+    s = x[:m] + x[m:]
+    f = np.where(s > 1, 1/np.maximum(s, 1), 1.0)
+    x[:m] *= f
+    x[m:] *= f
+    return x
+
+def ascend(x, rng, deadline, maxit=50, target=0.0, r=0.1):
+    m = len(x)//2
+    M = allM(x[:m], x[m:])
+    val = M.min()
+    stall = 0
+    for it in range(maxit):
+        if time.time() > deadline:
+            break
+        if it == 12 and val < target - 0.05:
+            break
+        idx = np.nonzero(M <= val + min(0.6, 3*r*np.sqrt(m)) + 1e-7)[0]
+        K = 320
+        if len(idx) > K:
+            key = M[idx] + rng.random(len(idx))*1e-9
+            idx = idx[np.argpartition(key, K)[:K]]
+        n = len(idx)
+        bits = ((idx[:, None] >> np.arange(m)) & 1).astype(bool)
+        P = np.cumsum(np.where(bits, x[m:], -x[:m]), axis=1)
+        D = 2*P - P[:, -1:]
+        k = np.argmax(np.abs(D) + rng.random(D.shape)*1e-8, axis=1)
+        rows = np.arange(n)
+        sg = np.sign(D[rows, k]); sg[sg == 0] = 1
+        c = np.where(np.arange(m)[None, :] <= k[:, None], 1.0, -1.0) * sg[:, None]
+        A = np.zeros((n+m, 2*m+1))
+        A[:n, :m] = np.where(bits, 0.0, c)
+        A[:n, m:2*m] = np.where(bits, -c, 0.0)
+        A[:n, 2*m] = 1
+        b = np.empty(n+m)
+        b[:n] = np.abs(D[rows, k]) - val
+        for i in range(m):
+            A[n+i, i] = 1; A[n+i, m+i] = 1
+        b[n:] = np.maximum(0, 1 - x[:m] - x[m:])
+        obj = np.zeros(2*m+1); obj[-1] = -1
+        bounds = [(max(-r, -x[i]), r) for i in range(2*m)] + [(None, None)]
+        res = linprog(obj, A_ub=A, b_ub=b, bounds=bounds, method="highs")
+        if res.status != 0:
+            r *= 0.3
+            if r < 1e-7:
+                break
+            continue
+        y = clean(x + res.x[:2*m])
+        My = allM(y[:m], y[m:])
+        vy = My.min()
+        if vy > val + 1e-10:
+            x, M, val = y, My, vy
+            r = min(0.3, r*1.8)
+            stall = 0
+        else:
+            if res.x[-1] <= 1e-10:
+                stall += 1
+                if stall >= 3:
+                    break
+            r *= 0.4
+            if r < 1e-7:
+                break
+    return x, val
+
+def exact_score(U, V):
+    S = [0]; H = [-10**30]; L = [10**30]
+    for i in range(len(U)):
+        ns = []; nh = []; nl = []
+        for a in (-U[i], V[i]):
+            for s, h, l in zip(S, H, L):
+                t = s + a
+                ns.append(t); nh.append(t if t > h else h); nl.append(t if t < l else l)
+        S, H, L = ns, nh, nl
+    return Fraction(min(max(2*h-s, s-2*l) for s, h, l in zip(S, H, L)), SC)
+
+def finalize(x):
+    m = len(x)//2
+    base = allM(x[:m], x[m:]).min()
+    for den in (10,14,18,20,30,36,38,40,44,46,50,52,54,63,72,90,100,126,200,360,840,1000,2520,10000,100000):
+        y = np.round(x*den)/den
+        if np.all(y[:m]+y[m:] <= 1+1e-12) and allM(y[:m], y[m:]).min() >= base - 1e-10:
+            U = [int(round(t*den))*SC//den for t in y[:m]]
+            V = [min(int(round(t*den))*SC//den, SC-a) for a, t in zip(U, y[m:])]
+            ex = exact_score(U, V)
+            if float(ex) >= base - 1e-10:
+                return U, V, ex
+    U = [min(SC, max(0, int(round(t*SC)))) for t in x[:m]]
+    V = [min(SC-a, max(0, int(round(t*SC)))) for a, t in zip(U, x[m:])]
+    return U, V, exact_score(U, V)
+
+def dec(a):
+    return f"{a//SC}.{a%SC:012d}"
+
+def rot(p, i):
+    return p[i:] + [q[::-1] for q in p[:i]]
+
+def mutate(x, rng):
+    m = len(x)//2
+    p = [[x[i], x[m+i]] for i in range(m)]
+    def rnd():
+        g = int(rng.choice([2, 6, 9, 18, 18]))
+        a = int(rng.integers(0, g+1))
+        if rng.random() < 0.5:
+            return [a/g, 1-a/g]
+        return [a/g, int(rng.integers(0, g-a+1))/g]
+    for _ in range(int(rng.choice([1, 2, 2, 3, 4, 5]))):
+        m = len(p)
+        t = rng.integers(10)
+        i = int(rng.integers(m)); j = int(rng.integers(m))
+        if t == 0: p[i] = rnd()
+        elif t == 1: p.insert(j, p.pop(i))
+        elif t == 2: p[i], p[j] = p[j], p[i]
+        elif t == 3 and m < 16: p.insert(j, list(p[i]) if rng.random() < 0.5 else p[i][::-1])
+        elif t == 4 and m < 16: p.insert(j, rnd())
+        elif t == 5 and m > 12: p.pop(i)
+        elif t == 6: p[i] = p[i][::-1]
+        elif t == 7: p = rot(p, i)
+        elif t == 8:
+            for q in p:
+                q[0] = max(0, q[0] + rng.normal(0, 0.05))
+                q[1] = max(0, q[1] + rng.normal(0, 0.05))
+        else: p[i] = list(p[j])
+    a = np.array(p, dtype=float)
+    return clean(np.concatenate([a[:, 0], a[:, 1]]))
+
+def seedx():
+    a = np.array(SEED18, dtype=float)/18
+    return np.concatenate([a[:, 0], a[:, 1]])
+
+def lp_worker(seed, q, deadline):
+    rng = np.random.default_rng([seed, 0])
+    best = 1.1111111112
+    pool = [(10/9, seedx())]
+    epoch = time.time(); it = 0
+    while time.time() < deadline:
+        it += 1
+        if time.time() - epoch > 90:
+            epoch = time.time()
+            pool = [(10/9, seedx())]
+        a = int(rng.integers(len(pool))); b = int(rng.integers(len(pool)))
+        par = pool[min(a, b)]
+        x, val = ascend(mutate(par[1], rng), rng, deadline, 50, par[0],
+                        float(rng.choice([0.03, 0.08, 0.2])))
+        if val > best + 1e-9:
+            x, val = ascend(x, rng, deadline, 100, 0, 0.02)
+            best = val
+            q.put((float(val), x))
+            print(f"lp it={it} best={best:.9f}", flush=True)
+        same = [i for i, (v, y) in enumerate(pool) if len(y) == len(x) and abs(v-val) < 1e-6]
+        if len(same) >= 6:
+            pool[same[int(rng.integers(len(same)))]] = (val, x)
+        else:
+            pool.append((val, x))
+        pool.sort(key=lambda t: -t[0])
+        del pool[50:]
+    q.put(None)
+
+def grid_worker(seed, q, deadline):
+    rng = np.random.default_rng([seed, 1])
+    S = np.zeros(1 << 16, np.int32); H = S.copy(); L = S.copy()
+    best = 1.1111111112
+    elite = [[list(t) for t in SEED18]]  # fractions of 18
+    elite_val = 10/9
+    run = 0
+    def ev(p, D):
+        a = np.array(p, np.int32)
+        mn, c = ieval(a[:, 0], a[:, 1], S, H, L)
+        return mn, mn - np.log2(c+1)/18
+    while time.time() < deadline:
+        run += 1
+        D = int(rng.choice([18, 36, 36, 54, 44, 52, 72, 90]))
+        base = elite[int(rng.integers(len(elite)))]
+        p = []
+        for a, b in base:
+            a2 = int(round(a*D/18)); b2 = int(round(b*D/18))
+            p.append([a2, min(b2, D-a2)])
+        if len(p) < 16 and rng.random() < 0.7:
+            p.insert(int(rng.integers(len(p)+1)), list(p[int(rng.integers(len(p)))]))
+        for _ in range(int(rng.integers(0, 4))):
+            i = int(rng.integers(len(p)))
+            a = int(rng.integers(D+1))
+            p[i] = [a, D-a]
+        mn, f = ev(p, D)
+        top = f; topp = [t[:] for t in p]; since = 0
+        T = float(rng.choice([0.0, 0.05, 0.15, 0.3]))
+        while since < 5000 and time.time() < deadline:
+            since += 1
+            n = [t[:] for t in p]
+            for _ in range(1 if rng.random() < 0.6 else int(rng.integers(2, 4))):
+                m = len(n)
+                i = int(rng.integers(m)); j = int(rng.integers(m))
+                t = int(rng.integers(12))
+                a, b = n[i]
+                if t <= 3:
+                    d = int(rng.choice([1, 1, 2, 3, D//9])) * (1 if rng.random() < 0.5 else -1)
+                    if t == 0: a += d
+                    elif t == 1: b += d
+                    elif t == 2: a += d; b -= d
+                    else: a += d; b += d
+                    a = max(0, min(D, a)); b = max(0, min(D-a, b))
+                    n[i] = [a, b]
+                elif t == 4:
+                    a = int(rng.integers(D+1))
+                    n[i] = [a, D-a if rng.random() < 0.6 else int(rng.integers(D-a+1))]
+                elif t == 5: n[i], n[j] = n[j], n[i]
+                elif t == 6: n.insert(j, n.pop(i))
+                elif t == 7: n[i] = [b, a]
+                elif t == 8: n[i] = list(n[j])
+                elif t == 9:
+                    if m < 16: n.insert(j, [b, a] if rng.random() < 0.5 else [a, b])
+                    else: n.pop(i)
+                elif t == 10:
+                    d = int(rng.integers(1, 4))
+                    a2, b2 = n[j]
+                    a = min(D, a+d); b = min(b, D-a)
+                    a2 = max(0, a2-d)
+                    n[i] = [a, b]; n[j] = [a2, b2]
+                else: n = rot(n, i)
+            mn2, f2 = ev(n, D)
+            if mn2/D > best + 1e-9:
+                best = mn2/D
+                a = np.array(n, float)/D
+                x = np.concatenate([a[:, 0], a[:, 1]])
+                q.put((best, x))
+                print(f"grid run={run} D={D} m={len(n)} best={best:.9f}", flush=True)
+                y, val = ascend(x, rng, deadline, 100, 0, 0.03)
+                if val > best + 1e-9:
+                    best = val
+                    q.put((float(val), y))
+                    print(f"grid polished {val:.9f}", flush=True)
+                since = 0
+            if f2 >= f - T*rng.random():
+                p, f = n, f2
+            if f > top + 1e-9:
+                top = f; topp = [t[:] for t in p]; since = 0
+            elif since % 1000 == 999:
+                p = [t[:] for t in topp]; f = top
+        mn, _ = ev(topp, D)
+        val = mn/D
+        if val >= elite_val - 1e-9:
+            if val > elite_val + 1e-9:
+                elite = [[list(t) for t in SEED18]]
+                elite_val = val
+            elite.append([[a*18/D, b*18/D] for a, b in topp])
+            if len(elite) > 30:
+                elite.pop(int(rng.integers(1, len(elite))))
+        if run % 10 == 0:
+            print(f"grid run={run} D={D} last={val:.6f} elite={len(elite)}", flush=True)
+    q.put(None)
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    start = time.time()
+    deadline = start + 278
+    best = Fraction(0); bestp = None
+    def save(x):
+        nonlocal best, bestp
+        U, V, ex = finalize(x)
+        if ex > best:
+            best = ex; bestp = (U, V)
+            body = ",".join(f"[{dec(a)},{dec(b)}]" for a, b in zip(U, V))
+            with open("candidate.tmp", "w") as f:
+                f.write('{"pairs": [' + body + ']}')
+            os.replace("candidate.tmp", "candidate.json")
+            print(f"t={time.time()-start:.0f} m={len(U)} exact={float(ex):.12f}", flush=True)
+    save(seedx())
+    q = mp.Queue()
+    ps = [mp.Process(target=f, args=(seed, q, deadline), daemon=True) for f in (lp_worker, grid_worker)]
+    for p in ps:
+        p.start()
+    done = 0
+    while done < 2 and time.time() < start + 292:
+        try:
+            item = q.get(timeout=1)
+        except Exception:
+            continue
+        if item is None:
+            done += 1
+        elif item[0] > float(best) + 1e-10:
+            save(item[1])
+    print("FINAL", float(best), best)
+    print("m =", len(bestp[0]))
+    print([(a/SC, b/SC) for a, b in zip(*bestp)])
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER 5b8b8287d979
+Program 2 finished. Exit status: ok. Run time: 278.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=0 m=15 exact=1.111111111109
+grid run=10 D=72 last=1.111111 elite=3
+grid run=20 D=54 last=1.000000 elite=5
+grid run=30 D=18 last=1.111111 elite=7
+grid run=40 D=90 last=1.000000 elite=9
+grid run=50 D=36 last=1.111111 elite=11
+grid run=60 D=18 last=1.000000 elite=12
+grid run=70 D=72 last=1.000000 elite=15
+grid run=80 D=54 last=1.000000 elite=15
+grid run=90 D=90 last=0.988889 elite=15
+grid run=100 D=90 last=1.088889 elite=15
+grid run=110 D=52 last=1.000000 elite=16
+grid run=120 D=72 last=1.111111 elite=19
+grid run=130 D=36 last=1.111111 elite=20
+grid run=140 D=18 last=1.000000 elite=21
+grid run=150 D=36 last=1.000000 elite=21
+grid run=160 D=36 last=1.083333 elite=21
+grid run=170 D=72 last=0.986111 elite=24
+grid run=180 D=18 last=1.000000 elite=25
+grid run=190 D=72 last=1.111111 elite=27
+grid run=200 D=90 last=1.000000 elite=27
+grid run=210 D=18 last=1.000000 elite=28
+grid run=220 D=72 last=1.111111 elite=30
+grid run=230 D=52 last=1.000000 elite=30
+grid run=240 D=54 last=1.111111 elite=30
+grid run=250 D=36 last=1.000000 elite=30
+grid run=260 D=72 last=1.000000 elite=30
+grid run=270 D=44 last=1.000000 elite=30
+grid run=280 D=54 last=1.000000 elite=30
+grid run=290 D=44 last=1.000000 elite=30
+grid run=300 D=54 last=1.111111 elite=30
+grid run=310 D=36 last=1.111111 elite=30
+grid run=320 D=18 last=1.000000 elite=30
+grid run=330 D=36 last=1.000000 elite=30
+grid run=340 D=52 last=1.000000 elite=30
+grid run=350 D=72 last=1.000000 elite=30
+grid run=360 D=44 last=1.000000 elite=30
+grid run=370 D=52 last=1.000000 elite=30
+grid run=380 D=18 last=1.000000 elite=30
+grid run=390 D=36 last=1.000000 elite=30
+grid run=400 D=72 last=1.111111 elite=30
+grid run=410 D=44 last=1.000000 elite=30
+grid run=420 D=36 last=1.000000 elite=30
+grid run=430 D=36 last=1.000000 elite=30
+FINAL 1.111111111109 1111111111109/1000000000000
+m = 15
+[(0.777777777777, 0.111111111111), (0.277777777777, 0.722222222222), (0.277777777777, 0.722222222222), (0.722222222222, 0.277777777777), (0.222222222222, 0.444444444444), (0.666666666666, 0.333333333333), (0.222222222222, 0.111111111111), (0.166666666666, 0.833333333333), (0.5, 0.5), (0.222222222222, 0.444444444444), (0.5, 0.5), (0.444444444444, 0.444444444444), (0.333333333333, 0.666666666666), (0.777777777777, 0.111111111111), (0.444444444444, 0.555555555555)]
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 5b8b8287d979

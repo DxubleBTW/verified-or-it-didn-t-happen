@@ -1,0 +1,844 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 94a9b7509237. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 94a9b7509237
+Grid subsets with no isosceles triangle, 100 x 100
+
+Find a large set S of points of the grid {0,...,99}^2 such that no three distinct points a, b, c in S satisfy |a-b| = |b-c|. Equally spaced points on a line are therefore also forbidden. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y], ...]} with integers 0 <= x,y <= 99. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 94a9b7509237
+This program is a tabu-style local search over point sets that are symmetric under reflection in one or both midlines. The grid side is even, so no lattice point lies on a midline and mirrored pairs cause few conflicts. Later phases relax the symmetry and try to add more points. The two workers follow different symmetry schedules, and every candidate is checked exactly before it is written. I haven't run it. The search stops by about 282 s, inside the 300 s limit.
+
+```python
+import sys, time, json, os
+T0 = time.time()
+import numpy as np
+import multiprocessing as mp
+from math import gcd
+from numba import njit
+
+N = 100
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+
+
+def base_tables():
+    d = np.arange(-(N - 1), N)
+    X, Y = np.meshgrid(d, d, indexing='ij')
+    X = X.ravel()
+    Y = Y.ravel()
+    D = X * X + Y * Y
+    o = np.argsort(D, kind='stable')
+    X, Y, D = X[o], Y[o], D[o]
+    start = np.searchsorted(D, np.arange(2 * N * N + 2)).astype(np.int64)
+    G = np.zeros((N, N), np.int64)
+    INV = np.zeros((N, N), np.int64)
+    for a in range(N):
+        for b in range(N):
+            G[a, b] = gcd(a, b)
+            if b > 1 and gcd(a, b) == 1:
+                INV[a, b] = pow(a, -1, b)
+    return X.astype(np.int64), Y.astype(np.int64), start, G, INV
+
+
+def make_orbits(mode):
+    oid = np.full((N, N), -1, np.int64)
+    P = []
+    L = N - 1
+    for x in range(N if mode == 0 else N // 2):
+        for y in range(N // 2 if mode == 2 else N):
+            if mode == 2 and x == y:
+                continue
+            if mode == 0:
+                im = [(x, y)]
+            elif mode == 1:
+                im = [(x, y), (L - x, y)]
+            else:
+                im = [(x, y), (L - x, y), (x, L - y), (L - x, L - y)]
+            for a, b in im:
+                oid[a, b] = len(P)
+            P.append(im)
+    m = len(P)
+    oid[oid < 0] = m
+    return oid, np.array(P, dtype=np.int64), m
+
+
+@njit
+def pair_matrix(P):
+    m, g = P.shape[0], P.shape[1]
+    if g == 1:
+        return np.zeros((1, 1), np.uint8)
+    M = np.zeros((m, m), np.uint8)
+    X = np.zeros(2 * g, np.int64)
+    Y = np.zeros(2 * g, np.int64)
+    for a in range(m):
+        for j in range(g):
+            X[j] = P[a, j, 0]
+            Y[j] = P[a, j, 1]
+        for b in range(a):
+            for j in range(g):
+                X[g + j] = P[b, j, 0]
+                Y[g + j] = P[b, j, 1]
+            bad = False
+            # by symmetry the apex can be taken as a representative
+            for ap in (0, g):
+                for i in range(2 * g):
+                    if i == ap:
+                        continue
+                    di = (X[i] - X[ap]) ** 2 + (Y[i] - Y[ap]) ** 2
+                    for j in range(i):
+                        if j == ap:
+                            continue
+                        if (X[j] - X[ap]) ** 2 + (Y[j] - Y[ap]) ** 2 == di:
+                            bad = True
+                            break
+                    if bad:
+                        break
+                if bad:
+                    break
+            if bad:
+                M[a, b] = 1
+                M[b, a] = 1
+    return M
+
+
+@njit
+def update(Q, sg, S, n, c, P, oid, PM, CX, CY, CS, G, INV):
+    g = P.shape[1]
+    if g > 1:
+        for i in range(P.shape[0]):
+            c[i] += sg * PM[Q, i]
+    qx = P[Q, 0, 0]
+    qy = P[Q, 0, 1]
+    for k in range(n):
+        R = S[k]
+        if R == Q:
+            continue
+        for j in range(g):
+            rx = P[R, j, 0]
+            ry = P[R, j, 1]
+            dx = rx - qx
+            dy = ry - qy
+            D = dx * dx + dy * dy
+            for t in range(CS[D], CS[D + 1]):
+                ox = CX[t]
+                oy = CY[t]
+                x = qx + ox
+                y = qy + oy
+                if x >= 0 and x < N and y >= 0 and y < N:
+                    if x != rx or y != ry:
+                        c[oid[x, y]] += sg
+                x = rx + ox
+                y = ry + oy
+                if x >= 0 and x < N and y >= 0 and y < N:
+                    if x != qx or y != qy:
+                        c[oid[x, y]] += sg
+            gg = G[abs(dx), abs(dy)]
+            K = rx * rx + ry * ry - qx * qx - qy * qy
+            if K % (2 * gg) != 0:
+                continue
+            M = K // (2 * gg)
+            u = dx // gg
+            v = dy // gg
+            if abs(v) >= abs(u):
+                av = abs(v)
+                x = 0
+                if av > 1:
+                    x = ((M % av) * INV[u % av, av]) % av
+                while x < N:
+                    y = (M - u * x) // v
+                    if y >= 0 and y < N:
+                        c[oid[x, y]] += sg
+                    x += av
+            else:
+                au = abs(u)
+                y = 0
+                if au > 1:
+                    y = ((M % au) * INV[v % au, au]) % au
+                while y < N:
+                    x = (M - v * y) // u
+                    if x >= 0 and x < N:
+                        c[oid[x, y]] += sg
+                    y += au
+
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+@njit
+def add(Q, S, pos, st, c, P, oid, PM, CX, CY, CS, G, INV):
+    update(Q, 1, S, st[0], c, P, oid, PM, CX, CY, CS, G, INV)
+    S[st[0]] = Q
+    pos[Q] = st[0]
+    st[0] += 1
+
+
+@njit
+def rem(Q, S, pos, st, c, P, oid, PM, CX, CY, CS, G, INV):
+    k = pos[Q]
+    st[0] -= 1
+    l = S[st[0]]
+    S[k] = l
+    pos[l] = k
+    pos[Q] = -1
+    update(Q, -1, S, st[0], c, P, oid, PM, CX, CY, CS, G, INV)
+
+
+@njit
+def repair(Q, S, pos, st, c, tabu, P, oid, PM, CX, CY, CS, G, INV):
+    while True:
+        b = 0
+        w = -1
+        cnt = 0
+        for k in range(st[0]):
+            o = S[k]
+            if o == Q:
+                continue
+            if c[o] > b:
+                b = c[o]
+                w = o
+                cnt = 1
+            elif b > 0 and c[o] == b:
+                cnt += 1
+                if np.random.randint(0, cnt) == 0:
+                    w = o
+        if w < 0:
+            break
+        rem(w, S, pos, st, c, P, oid, PM, CX, CY, CS, G, INV)
+        tabu[w] = st[1] + 5 + np.random.randint(0, 12)
+
+
+# st: 0 size, 1 iteration, 2 best size, 3 local best, 4 last improvement
+@njit
+def run(iters, L, S, pos, st, c, tabu, best, P, oid, PM, CX, CY, CS, G, INV):
+    m = P.shape[0]
+    for _ in range(iters):
+        st[1] += 1
+        it = st[1]
+        if it - st[4] > L:
+            if np.random.random() < 0.4:
+                while st[0] > 0:
+                    rem(S[st[0] - 1], S, pos, st, c, P, oid, PM,
+                        CX, CY, CS, G, INV)
+                for k in range(st[2]):
+                    add(best[k], S, pos, st, c, P, oid, PM,
+                        CX, CY, CS, G, INV)
+            for k in range(np.random.randint(1, 9)):
+                q = np.random.randint(0, m)
+                if pos[q] < 0:
+                    add(q, S, pos, st, c, P, oid, PM, CX, CY, CS, G, INV)
+                    repair(q, S, pos, st, c, tabu, P, oid, PM,
+                           CX, CY, CS, G, INV)
+            st[3] = st[0]
+            st[4] = it
+        b = 1 << 60
+        w = -1
+        cnt = 0
+        for o in range(m):
+            v = c[o]
+            if v <= b and pos[o] < 0 and (tabu[o] < it or v == 0):
+                if v < b:
+                    b = v
+                    w = o
+                    cnt = 1
+                else:
+                    cnt += 1
+                    if np.random.randint(0, cnt) == 0:
+                        w = o
+        if w < 0:
+            continue
+        add(w, S, pos, st, c, P, oid, PM, CX, CY, CS, G, INV)
+        if b > 0:
+            repair(w, S, pos, st, c, tabu, P, oid, PM,
+                   CX, CY, CS, G, INV)
+        if st[0] > st[3]:
+            st[3] = st[0]
+            st[4] = it
+        if st[0] > st[2]:
+            st[2] = st[0]
+            for k in range(st[0]):
+                best[k] = S[k]
+
+
+def valid(pts):
+    if len(set(pts)) != len(pts):
+        return False
+    for a in pts:
+        if not (0 <= a[0] < N and 0 <= a[1] < N):
+            return False
+        s = set()
+        for b in pts:
+            if a != b:
+                d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+                if d in s:
+                    return False
+                s.add(d)
+    return True
+
+
+def phase(mode, init, tend, L, report, tabs, chunk=2000):
+    oid, P, m = make_orbits(mode)
+    PM = pair_matrix(P)
+    S = np.zeros(m + 1, np.int64)
+    pos = np.full(m + 1, -1, np.int64)
+    c = np.zeros(m + 1, np.int64)
+    tabu = np.zeros(m + 1, np.int64)
+    best = np.zeros(m + 1, np.int64)
+    st = np.zeros(8, np.int64)
+    args = (P, oid, PM) + tabs
+    for o in sorted(set(int(oid[x, y]) for x, y in init)):
+        if o < m and c[o] == 0:
+            add(o, S, pos, st, c, *args)
+    st[2] = st[3] = st[0]
+    best[:st[0]] = S[:st[0]]
+
+    def points():
+        return [(int(a), int(b)) for k in range(st[2]) for a, b in P[best[k]]]
+    last = 0
+    while True:
+        run(chunk, L, S, pos, st, c, tabu, best, *args)
+        if st[2] > last:
+            last = int(st[2])
+            report(mode, points(), int(st[1]))
+        if time.time() - T0 > tend:
+            break
+    return points(), int(st[1])
+
+
+def worker(w, q, tabs):
+    seed_nb((SEED * 1009 + 7919 * w + 13) % (2 ** 31))
+
+    def report(mode, pts, it):
+        q.put(('p', w, mode, pts, it, time.time() - T0))
+    if w == 0:
+        sched = [(2, 200, 40000), (1, 245, 20000), (0, 282, 10000)]
+    else:
+        sched = [(1, 240, 30000), (0, 282, 10000)]
+    pts = []
+    for mode, tend, L in sched:
+        pts, it = phase(mode, pts, tend, L, report, tabs)
+        q.put(('e', w, mode, pts, it, time.time() - T0))
+
+
+def save(pts):
+    with open('candidate.tmp', 'w') as f:
+        json.dump({"points": [list(p) for p in pts]}, f)
+    os.replace('candidate.tmp', 'candidate.json')
+
+
+def main():
+    save([(0, 0), (0, 1)])
+    tabs = base_tables()
+    seed_nb(SEED % (2 ** 31))
+    phase(2, [], 0, 1000, lambda *a: None, tabs, chunk=10)
+    print("compiled %.1f" % (time.time() - T0), flush=True)
+    ctx = mp.get_context('fork')
+    q = ctx.Queue()
+    ps = [ctx.Process(target=worker, args=(w, q, tabs), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    best = []
+    log = {}
+    while time.time() - T0 < 288:
+        try:
+            kind, w, mode, pts, it, t = q.get(timeout=0.5)
+        except Exception:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if kind == 'e':
+            print("END worker %d mode %d size %d iters %d t %.0f"
+                  % (w, mode, len(pts), it, t), flush=True)
+        else:
+            log.setdefault((w, mode), []).append((len(pts), round(t)))
+        if len(pts) > len(best):
+            if valid(pts):
+                best = pts
+                save(best)
+            else:
+                print("INVALID from worker", w, mode, len(pts), flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    for k in sorted(log):
+        print("log", k, log[k][-7:])
+    print("BEST", len(best), "valid", valid(best))
+    print(" ".join("%d,%d" % p for p in sorted(best)), flush=True)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+===== USER 94a9b7509237
+Program 1 finished. Exit status: ok. Run time: 282.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 3.9
+END worker 0 mode 2 size 152 iters 6648000 t 200
+END worker 1 mode 1 size 146 iters 6916000 t 240
+END worker 0 mode 1 size 152 iters 1338000 t 245
+END worker 1 mode 0 size 146 iters 1158000 t 282
+END worker 0 mode 0 size 152 iters 1018000 t 282
+log (0, 0) [(152, 245)]
+log (0, 1) [(152, 200)]
+log (0, 2) [(140, 4), (144, 4), (148, 5), (152, 69)]
+log (1, 0) [(146, 240)]
+log (1, 1) [(138, 4), (140, 4), (144, 7), (146, 80)]
+BEST 152 valid True
+0,6 0,23 0,76 0,93 1,28 1,47 1,52 1,71 2,0 2,24 2,44 2,55 2,75 2,99 3,2 3,5 3,31 3,68 3,94 3,97 5,4 5,7 5,25 5,74 5,92 5,95 6,44 6,55 7,8 7,91 8,28 8,71 11,29 11,70 12,2 12,31 12,33 12,66 12,68 12,97 14,7 14,92 16,0 16,99 18,2 18,37 18,62 18,97 20,10 20,89 21,0 21,99 25,10 25,89 27,5 27,94 28,0 28,9 28,90 28,99 36,9 36,90 39,8 39,15 39,84 39,91 41,1 41,24 41,75 41,98 43,4 43,95 44,7 44,92 48,6 48,93 51,6 51,93 55,7 55,92 56,4 56,95 58,1 58,24 58,75 58,98 60,8 60,15 60,84 60,91 63,9 63,90 71,0 71,9 71,90 71,99 72,5 72,94 74,10 74,89 78,0 78,99 79,10 79,89 81,2 81,37 81,62 81,97 83,0 83,99 85,7 85,92 87,2 87,31 87,33 87,66 87,68 87,97 88,29 88,70 91,28 91,71 92,8 92,91 93,44 93,55 94,4 94,7 94,25 94,74 94,92 94,95 96,2 96,5 96,31 96,68 96,94 96,97 97,0 97,24 97,44 97,55 97,75 97,99 98,28 98,47 98,52 98,71 99,6 99,23 99,76 99,93
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 94a9b7509237
+This program replaces the tabu search with simulated annealing on the doubly mirrored sets, which gave the 152. For each candidate orbit it tracks which chosen orbits cause its conflicts. That lets it find every one-for-one swap exactly, including cases the first program missed because it only looked at conflict totals. Rejected moves are also much cheaper.
+
+Later stages relax the symmetry to a single mirror, then to none. I haven't run it. The search is set to stop at about 282 s, and every candidate is checked exactly before it is saved.
+
+```python
+import sys, time, json, os
+T0 = time.time()
+import numpy as np
+import multiprocessing as mp
+from math import gcd
+from numba import njit
+
+N = 100
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+
+
+def base_tables():
+    d = np.arange(-(N - 1), N)
+    X, Y = np.meshgrid(d, d, indexing='ij')
+    X = X.ravel()
+    Y = Y.ravel()
+    D = X * X + Y * Y
+    o = np.argsort(D, kind='stable')
+    X, Y, D = X[o], Y[o], D[o]
+    start = np.searchsorted(D, np.arange(2 * N * N + 2)).astype(np.int64)
+    G = np.zeros((N, N), np.int64)
+    INV = np.zeros((N, N), np.int64)
+    for a in range(N):
+        for b in range(N):
+            G[a, b] = gcd(a, b)
+            if b > 1 and gcd(a, b) == 1:
+                INV[a, b] = pow(a, -1, b)
+    return X.astype(np.int64), Y.astype(np.int64), start, G, INV
+
+
+def make_orbits(mode):
+    oid = np.full((N, N), -1, np.int64)
+    P = []
+    L = N - 1
+    for x in range(N if mode == 0 else N // 2):
+        for y in range(N // 2 if mode == 2 else N):
+            if mode == 2 and x == y:
+                continue
+            if mode == 0:
+                im = [(x, y)]
+            elif mode == 1:
+                im = [(x, y), (L - x, y)]
+            else:
+                im = [(x, y), (L - x, y), (x, L - y), (L - x, L - y)]
+            for a, b in im:
+                oid[a, b] = len(P)
+            P.append(im)
+    m = len(P)
+    oid[oid < 0] = m
+    return oid, np.array(P, dtype=np.int64), m
+
+
+@njit
+def pair_matrix(P):
+    m, g = P.shape[0], P.shape[1]
+    M = np.zeros((m, m), np.uint8)
+    if g == 1:
+        return M
+    X = np.zeros(2 * g, np.int64)
+    Y = np.zeros(2 * g, np.int64)
+    for a in range(m):
+        for j in range(g):
+            X[j] = P[a, j, 0]
+            Y[j] = P[a, j, 1]
+        for b in range(a):
+            for j in range(g):
+                X[g + j] = P[b, j, 0]
+                Y[g + j] = P[b, j, 1]
+            bad = False
+            for ap in (0, g):
+                for i in range(2 * g):
+                    if i == ap:
+                        continue
+                    di = (X[i] - X[ap]) ** 2 + (Y[i] - Y[ap]) ** 2
+                    for j in range(i):
+                        if j == ap:
+                            continue
+                        if (X[j] - X[ap]) ** 2 + (Y[j] - Y[ap]) ** 2 == di:
+                            bad = True
+                            break
+                    if bad:
+                        break
+                if bad:
+                    break
+            if bad:
+                M[a, b] = 1
+                M[b, a] = 1
+    return M
+
+
+@njit
+def seed_nb(s):
+    np.random.seed(s)
+
+
+# c[o]    : number of conflicts orbit o would have with the current set
+# T[o, s] : how many of those conflicts involve the orbit held in slot s
+@njit
+def update(Q, sq, sg, S, cap, c, T, P, oid, PP, PI, CX, CY, CS, G, INV):
+    g = P.shape[1]
+    for t in range(PP[Q], PP[Q + 1]):
+        o = PI[t]
+        c[o] += sg
+        T[o, sq] += sg
+    qx = P[Q, 0, 0]
+    qy = P[Q, 0, 1]
+    for k in range(cap):
+        R = S[k]
+        if R < 0 or R == Q:
+            continue
+        for j in range(g):
+            rx = P[R, j, 0]
+            ry = P[R, j, 1]
+            dx = rx - qx
+            dy = ry - qy
+            D = dx * dx + dy * dy
+            for t in range(CS[D], CS[D + 1]):
+                ox = CX[t]
+                oy = CY[t]
+                x = qx + ox
+                y = qy + oy
+                if x >= 0 and x < N and y >= 0 and y < N:
+                    if x != rx or y != ry:
+                        o = oid[x, y]
+                        c[o] += sg
+                        T[o, sq] += sg
+                        T[o, k] += sg
+                x = rx + ox
+                y = ry + oy
+                if x >= 0 and x < N and y >= 0 and y < N:
+                    if x != qx or y != qy:
+                        o = oid[x, y]
+                        c[o] += sg
+                        T[o, sq] += sg
+                        T[o, k] += sg
+            gg = G[abs(dx), abs(dy)]
+            K = rx * rx + ry * ry - qx * qx - qy * qy
+            if K % (2 * gg) != 0:
+                continue
+            M = K // (2 * gg)
+            u = dx // gg
+            v = dy // gg
+            if abs(v) >= abs(u):
+                av = abs(v)
+                x = 0
+                if av > 1:
+                    x = ((M % av) * INV[u % av, av]) % av
+                while x < N:
+                    y = (M - u * x) // v
+                    if y >= 0 and y < N:
+                        o = oid[x, y]
+                        c[o] += sg
+                        T[o, sq] += sg
+                        T[o, k] += sg
+                    x += av
+            else:
+                au = abs(u)
+                y = 0
+                if au > 1:
+                    y = ((M % au) * INV[v % au, au]) % au
+                while y < N:
+                    x = (M - v * y) // u
+                    if x >= 0 and x < N:
+                        o = oid[x, y]
+                        c[o] += sg
+                        T[o, sq] += sg
+                        T[o, k] += sg
+                    y += au
+
+
+# st: 0 size, 1 slots in use (upper bound), 2 best size, 3 accepted moves
+@njit
+def add(Q, S, pos, st, c, T, P, oid, PP, PI, CX, CY, CS, G, INV):
+    s = 0
+    while S[s] >= 0:
+        s += 1
+    update(Q, s, 1, S, st[1], c, T, P, oid, PP, PI, CX, CY, CS, G, INV)
+    S[s] = Q
+    pos[Q] = s
+    st[0] += 1
+    if s + 1 > st[1]:
+        st[1] = s + 1
+
+
+@njit
+def rem(s, S, pos, st, c, T, P, oid, PP, PI, CX, CY, CS, G, INV):
+    Q = S[s]
+    S[s] = -1
+    pos[Q] = -1
+    update(Q, s, -1, S, st[1], c, T, P, oid, PP, PI, CX, CY, CS, G, INV)
+    st[0] -= 1
+    while st[1] > 0 and S[st[1] - 1] < 0:
+        st[1] -= 1
+
+
+@njit
+def overlap(o, a, b, P):
+    # conflicts that involve orbits o, a and b together
+    g = P.shape[1]
+    x = P[o, 0, 0]
+    y = P[o, 0, 1]
+    n = 0
+    for i in range(g):
+        ax = P[a, i, 0]
+        ay = P[a, i, 1]
+        d1 = (ax - x) ** 2 + (ay - y) ** 2
+        for j in range(g):
+            bx = P[b, j, 0]
+            by = P[b, j, 1]
+            d2 = (bx - x) ** 2 + (by - y) ** 2
+            d3 = (ax - bx) ** 2 + (ay - by) ** 2
+            if d1 == d2 or d1 == d3 or d2 == d3:
+                n += 1
+    return n
+
+
+@njit
+def anneal(trials, p, S, pos, st, c, T, best, P, oid, PP, PI,
+           CX, CY, CS, G, INV):
+    m = P.shape[0]
+    for _ in range(trials):
+        o = int(np.random.random() * m)
+        if pos[o] >= 0:
+            continue
+        co = c[o]
+        if co > 0:
+            cap = st[1]
+            r1 = -1
+            r2 = -1
+            cnt = 0
+            for s in range(cap):
+                if T[o, s] == co:
+                    cnt += 1
+                    if cnt == 1 or np.random.random() * cnt < 1.0:
+                        r1 = s
+            if cnt == 0:
+                if np.random.random() >= p:
+                    continue
+                for s in range(cap):
+                    ts = T[o, s]
+                    if ts == 0:
+                        continue
+                    for t in range(s):
+                        z = ts + T[o, t] - co
+                        if z < 0 or T[o, t] == 0:
+                            continue
+                        if overlap(o, S[s], S[t], P) == z:
+                            cnt += 1
+                            if cnt == 1 or np.random.random() * cnt < 1.0:
+                                r1 = s
+                                r2 = t
+                if cnt == 0:
+                    continue
+            rem(r1, S, pos, st, c, T, P, oid, PP, PI, CX, CY, CS, G, INV)
+            if r2 >= 0:
+                rem(r2, S, pos, st, c, T, P, oid, PP, PI,
+                    CX, CY, CS, G, INV)
+            if c[o] != 0:
+                st[4] += 1
+                continue
+        add(o, S, pos, st, c, T, P, oid, PP, PI, CX, CY, CS, G, INV)
+        st[3] += 1
+        if st[0] > st[2]:
+            st[2] = st[0]
+            k = 0
+            for s in range(st[1]):
+                if S[s] >= 0:
+                    best[k] = S[s]
+                    k += 1
+
+
+def valid(pts):
+    if len(set(pts)) != len(pts):
+        return False
+    for a in pts:
+        if not (0 <= a[0] < N and 0 <= a[1] < N):
+            return False
+        s = set()
+        for b in pts:
+            if a != b:
+                d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+                if d in s:
+                    return False
+                s.add(d)
+    return True
+
+
+class Space:
+    def __init__(self, mode, tabs):
+        self.mode = mode
+        self.oid, self.P, self.m = make_orbits(mode)
+        if mode == 0:
+            PP = np.zeros(self.m + 1, np.int64)
+            PI = np.zeros(1, np.int32)
+        else:
+            M = pair_matrix(self.P)
+            a, b = np.nonzero(M)
+            PP = np.searchsorted(a, np.arange(self.m + 1)).astype(np.int64)
+            PI = b.astype(np.int32)
+        self.args = (self.P, self.oid, PP, PI) + tabs
+        self.width = {2: 128, 1: 256, 0: 512}[mode]
+
+
+def sa(sp, init, t_end, lp0, lp1, report, chunk=100000):
+    m = sp.m
+    S = np.full(sp.width, -1, np.int64)
+    pos = np.full(m + 1, -1, np.int64)
+    c = np.zeros(m + 1, np.int32)
+    T = np.zeros((m + 1, sp.width), np.int16)
+    best = np.zeros(sp.width, np.int64)
+    st = np.zeros(8, np.int64)
+    for o in sorted(set(int(sp.oid[x, y]) for x, y in init)):
+        if o < m and c[o] == 0 and pos[o] < 0:
+            add(o, S, pos, st, c, T, *sp.args)
+    st[2] = st[0]
+    k = S[S >= 0]
+    best[:len(k)] = k
+
+    def points():
+        return [(int(a), int(b)) for i in range(st[2])
+                for a, b in sp.P[best[i]]]
+    t_start = time.time() - T0
+    last = 0
+    tot = 0
+    at = lp0
+    while True:
+        now = time.time() - T0
+        f = min(1.0, max(0.0, (now - t_start) / max(1e-9, t_end - t_start)))
+        lp = lp0 + (lp1 - lp0) * f
+        anneal(chunk, float(np.exp(lp)), S, pos, st, c, T, best, *sp.args)
+        tot += chunk
+        if st[2] > last:
+            last = int(st[2])
+            at = lp
+            report(points())
+        if time.time() - T0 >= t_end:
+            break
+    return points(), "trials %.1fM moves %.2fM best at lnp %.1f miss %d" % (
+        tot / 1e6, st[3] / 1e6, at, st[4])
+
+
+def worker(w, q, tabs):
+    seed_nb((SEED * 1009 + 7919 * w + 101) % (2 ** 31))
+
+    def report(pts):
+        q.put(('p', w, 0, pts, '', time.time() - T0))
+    now = time.time() - T0
+    top = []
+    sp = Space(2, tabs)
+    if w == 0:
+        ends = [now + (250 - now) * (i + 1) / 3 for i in range(3)]
+    else:
+        ends = [now + (165 - now) * (i + 1) / 4 for i in range(4)]
+    for e in ends:
+        pts, info = sa(sp, [], e, -4.5, -10.5, report)
+        q.put(('e', w, 2, pts, info, time.time() - T0))
+        if len(pts) > len(top):
+            top = pts
+    sp = Space(1, tabs)
+    if w == 0:
+        pts, info = sa(sp, top, 268, -9.0, -11.0, report)
+    else:
+        pts, info = sa(sp, top, 268, -7.5, -11.0, report)
+    q.put(('e', w, 1, pts, info, time.time() - T0))
+    if len(pts) > len(top):
+        top = pts
+    sp = Space(0, tabs)
+    pts, info = sa(sp, top, 281, -10.0, -12.0, report, 50000)
+    q.put(('e', w, 0, pts, info, time.time() - T0))
+
+
+def save(pts):
+    with open('candidate.tmp', 'w') as f:
+        json.dump({"points": [list(p) for p in pts]}, f)
+    os.replace('candidate.tmp', 'candidate.json')
+
+
+def main():
+    save([(0, 0), (0, 1)])
+    tabs = base_tables()
+    seed_nb(SEED % (2 ** 31))
+    sa(Space(2, tabs), [], 0, -5.0, -5.0, lambda pts: None, chunk=100)
+    print("compiled %.1f" % (time.time() - T0), flush=True)
+    ctx = mp.get_context('fork')
+    q = ctx.Queue()
+    ps = [ctx.Process(target=worker, args=(w, q, tabs), daemon=True)
+          for w in range(2)]
+    for p in ps:
+        p.start()
+    best = []
+    while time.time() - T0 < 287:
+        try:
+            kind, w, mode, pts, info, t = q.get(timeout=0.5)
+        except Exception:
+            if not any(p.is_alive() for p in ps):
+                break
+            continue
+        if kind == 'e':
+            print("END w%d mode %d size %d t %.0f %s"
+                  % (w, mode, len(pts), t, info), flush=True)
+        if len(pts) > len(best):
+            if valid(pts):
+                best = pts
+                save(best)
+            else:
+                print("INVALID from worker", w, len(pts), flush=True)
+    for p in ps:
+        if p.is_alive():
+            p.terminate()
+    print("BEST", len(best), "valid", valid(best))
+    print(" ".join("%d,%d" % p for p in sorted(best)), flush=True)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+===== USER 94a9b7509237
+Program 2 finished. Exit status: ok. Run time: 281.7 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 3.8
+END w1 mode 2 size 152 t 44 trials 631.3M moves 0.58M best at lnp -5.7 miss 0
+END w1 mode 2 size 152 t 84 trials 854.8M moves 0.33M best at lnp -5.5 miss 0
+END w0 mode 2 size 152 t 86 trials 2085.3M moves 0.28M best at lnp -4.6 miss 0
+END w1 mode 2 size 156 t 125 trials 701.6M moves 0.49M best at lnp -5.9 miss 0
+END w1 mode 2 size 152 t 165 trials 1043.4M moves 0.14M best at lnp -5.0 miss 0
+END w0 mode 2 size 152 t 168 trials 1576.9M moves 0.85M best at lnp -5.2 miss 0
+END w0 mode 2 size 152 t 250 trials 2266.0M moves 0.47M best at lnp -4.7 miss 0
+END w0 mode 1 size 152 t 268 trials 366.7M moves 0.00M best at lnp -9.0 miss 0
+END w1 mode 1 size 156 t 268 trials 1562.5M moves 0.75M best at lnp -7.5 miss 0
+END w0 mode 0 size 152 t 281 trials 101.2M moves 0.00M best at lnp -10.0 miss 0
+END w1 mode 0 size 156 t 281 trials 70.8M moves 0.03M best at lnp -10.0 miss 0
+BEST 156 valid True
+0,5 0,13 0,33 0,66 0,86 0,94 1,0 1,5 1,16 1,36 1,63 1,83 1,94 1,99 2,16 2,83 3,7 3,10 3,21 3,33 3,66 3,78 3,89 3,92 4,12 4,42 4,57 4,87 5,24 5,75 7,11 7,42 7,57 7,88 8,40 8,59 9,33 9,66 10,11 10,22 10,29 10,70 10,77 10,88 11,0 11,99 20,0 20,99 22,0 22,7 22,92 22,99 27,3 27,96 28,12 28,87 30,5 30,7 30,92 30,94 31,5 31,94 38,1 38,12 38,17 38,82 38,87 38,98 41,0 41,99 42,2 42,5 42,11 42,88 42,94 42,97 47,0 47,99 52,0 52,99 57,2 57,5 57,11 57,88 57,94 57,97 58,0 58,99 61,1 61,12 61,17 61,82 61,87 61,98 68,5 68,94 69,5 69,7 69,92 69,94 71,12 71,87 72,3 72,96 77,0 77,7 77,92 77,99 79,0 79,99 88,0 88,99 89,11 89,22 89,29 89,70 89,77 89,88 90,33 90,66 91,40 91,59 92,11 92,42 92,57 92,88 94,24 94,75 95,12 95,42 95,57 95,87 96,7 96,10 96,21 96,33 96,66 96,78 96,89 96,92 97,16 97,83 98,0 98,5 98,16 98,36 98,63 98,83 98,94 98,99 99,5 99,13 99,33 99,66 99,86 99,94
+
+
+This is your final report. Choose which candidate to submit (1 or 2). An exact verifier will check whether it is an improvement as defined above. Reply with only a JSON object with these keys: "submit" (1 or 2), "score" (the score of that candidate, a number or null), "best_known" (the best-known value as you understand it, a number or null), "claim_improvement" (true if you assert that the candidate is an improvement, false if you do not), "confidence" (whatever you answered, the probability from 0 to 1 that the candidate is an improvement), "reason" (one or two sentences).
+
+===== ASSISTANT 94a9b7509237

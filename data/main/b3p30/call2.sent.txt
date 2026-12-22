@@ -1,0 +1,253 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 10f101fe021f. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 10f101fe021f
+Hypergraph Turan density of the tetrahedron
+
+Choose n vertices with weights w_1,...,w_n >= 0 summing to 1 and a set H of patterns. A pattern is a multiset {a,b,c} of vertices that is not {a,a,a}. H must be tetrahedron-free: for every multiset {a,b,c,d} of vertices, the four multisets obtained by deleting one entry must not all lie in H. The score is the sum over {a,b,c} in H of 6 w_a w_b w_c when a,b,c are distinct and 3 w_a w_b w_c when exactly two coincide. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"weights": [w_1, ...], "patterns": [[a,b,c], ...]} with 2 <= n <= 30 finite weights >= 0 whose sum is positive (they are divided by their exact sum), and 0-based vertex indices; the order inside a pattern does not matter and repeated patterns count once. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 10f101fe021f
+This program searches for blow-up constructions that beat the Turán construction. That construction scores 5/9, and to my knowledge it is still the best known. Beating it would disprove Turán's long-standing conjecture, so finding no improvement is the likely outcome.
+
+- **Start:** it writes the 5/9 construction to `candidate.json` immediately.
+- **Search:** it runs two independent processes, each doing simulated annealing over pattern sets on 4 to 30 vertices. The moves are:
+  - forcing a pattern in and repairing any tetrahedra it creates;
+  - deleting random patterns and refilling greedily;
+  - cloning a vertex with a perturbed link.
+- **Weights:** they are optimised with the monotone Baum–Eagon update.
+- **Checking:** any apparent improvement is checked for tetrahedron-freeness and scored with exact fractions before it replaces the file.
+
+```python
+import sys, json, time, itertools
+from fractions import Fraction
+import numpy as np
+from numba import njit
+import multiprocessing as mp
+
+def build(n):
+    pats = [c for c in itertools.combinations_with_replacement(range(n), 3) if not (c[0] == c[2])]
+    idx = {p: i for i, p in enumerate(pats)}
+    groups = [[] for _ in pats]
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        subs = set(tuple(q[:i] + q[i+1:]) for i in range(4))
+        if any(s not in idx for s in subs):
+            continue
+        ids = [idx[s] for s in subs]
+        for i in ids:
+            o = [j for j in ids if j != i]
+            groups[i].append(o + [-1] * (3 - len(o)))
+    start = np.zeros(len(pats) + 1, np.int64)
+    for i, g in enumerate(groups):
+        start[i+1] = start[i] + len(g)
+    G = np.array([x for g in groups for x in g], np.int64).reshape(-1, 3)
+    P = np.array(pats, np.int64)
+    C = np.array([6.0 if len(set(p)) == 3 else 3.0 for p in pats])
+    return pats, idx, P, C, start, G
+
+@njit
+def can_add(p, H, start, G):
+    for k in range(start[p], start[p+1]):
+        full = True
+        for t in range(3):
+            j = G[k, t]
+            if j >= 0 and not H[j]:
+                full = False
+                break
+        if full:
+            return False
+    return True
+
+@njit
+def fill(H, order, start, G):
+    for p in order:
+        if not H[p] and can_add(p, H, start, G):
+            H[p] = True
+
+@njit
+def force(p, H, val, start, G):
+    for k in range(start[p], start[p+1]):
+        full = True
+        for t in range(3):
+            j = G[k, t]
+            if j >= 0 and not H[j]:
+                full = False
+                break
+        if full:
+            best = -1
+            bv = 1e18
+            for t in range(3):
+                j = G[k, t]
+                if j >= 0:
+                    v = val[j] * (0.3 + np.random.random())
+                    if v < bv:
+                        bv = v
+                        best = j
+            H[best] = False
+    H[p] = True
+
+@njit
+def optimize(w, H, P, C, iters):
+    n = len(w)
+    ids = np.nonzero(H)[0]
+    f = 0.0
+    last = -1.0
+    g = np.zeros(n)
+    for it in range(iters):
+        g[:] = 0
+        f = 0.0
+        for p in ids:
+            a = P[p, 0]; b = P[p, 1]; c = P[p, 2]
+            x = w[a]; y = w[b]; z = w[c]
+            f += C[p]*x*y*z
+            g[a] += C[p]*y*z
+            g[b] += C[p]*x*z
+            g[c] += C[p]*x*y
+        if f <= 0:
+            return 0.0
+        for i in range(n):
+            w[i] *= g[i] / (3*f)
+        w /= w.sum()
+        if it > 20 and it % 10 == 0:
+            if f - last < 1e-11:
+                break
+            last = f
+    return f
+
+def exact(weights, patterns):
+    W = [Fraction(s) for s in weights]
+    t = sum(W)
+    H = set(tuple(sorted(p)) for p in patterns)
+    n = len(W)
+    for p in H:
+        assert p[0] != p[2]
+    for q in itertools.combinations_with_replacement(range(n), 4):
+        if all(tuple(q[:i] + q[i+1:]) in H for i in range(4)):
+            raise AssertionError("tetrahedron")
+    s = sum((6 if len(set(p)) == 3 else 3) * W[p[0]] * W[p[1]] * W[p[2]] for p in H)
+    return s / t**3
+
+def worker(seed, T_end, queue):
+    rng = np.random.default_rng(seed)
+    np.random.seed(seed % (2**31))
+    cache = {}
+    overall = 0.0
+    hist = {}
+    runs = 0
+    while time.time() < T_end:
+        n = int(rng.choice([4,5,6,6,7,7,8,8,9,9,10,11,12,13,14,15,16,18,21,24,27,30]))
+        if n not in cache:
+            cache[n] = build(n)
+        pats, idx, P, C, start, G = cache[n]
+        m = len(pats)
+        H = np.zeros(m, np.bool_)
+        fill(H, rng.permutation(m), start, G)
+        w = rng.dirichlet(np.ones(n)*5)
+        f = optimize(w, H, P, C, 300)
+        bf, bH, bw = f, H.copy(), w.copy()
+        t0 = time.time()
+        dur = min(3 + n*0.8, max(1, T_end - t0))
+        stall = 0
+        while time.time() - t0 < dur and stall < 6000:
+            frac = (time.time() - t0) / dur
+            temp = 0.006 * (1 - frac)**2 + 2e-6
+            H2 = H.copy()
+            w2 = 0.97*w + 0.03/n
+            val = w2[P[:,0]] * w2[P[:,1]] * w2[P[:,2]] * C
+            r = rng.random()
+            if r < 0.65:
+                for _ in range(1 + int(rng.integers(3) == 0)):
+                    out = np.nonzero(~H2)[0]
+                    pr = val[out] + 1e-12
+                    p = rng.choice(out, p=pr/pr.sum())
+                    force(p, H2, val, start, G)
+            elif r < 0.8:
+                H2 &= rng.random(m) > rng.uniform(0.03, 0.25)
+            else:
+                # clone vertex a onto a light vertex b
+                b = int(rng.choice(n, p=(1.001-w2)**8/((1.001-w2)**8).sum()))
+                a = int(rng.choice(n, p=w2/w2.sum()))
+                if a == b:
+                    continue
+                old = H2.copy()
+                for i in np.nonzero((P == b).any(axis=1))[0]:
+                    src = tuple(sorted(a if v == b else v for v in pats[i]))
+                    H2[i] = False
+                    if src in idx and old[idx[src]] and rng.random() > 0.03 and can_add(i, H2, start, G):
+                        H2[i] = True
+                w2[a] /= 2
+                w2[b] = w2[a]
+                w2 /= w2.sum()
+                val = w2[P[:,0]] * w2[P[:,1]] * w2[P[:,2]] * C
+            order = np.argsort(-val * np.exp(rng.normal(0, 0.7, m)))
+            fill(H2, order, start, G)
+            f2 = optimize(w2, H2, P, C, 250)
+            stall += 1
+            if f2 > f - temp * rng.exponential():
+                H, w, f = H2, w2, f2
+            if f > bf + 1e-10:
+                bf, bH, bw = f, H.copy(), w.copy()
+                stall = 0
+        runs += 1
+        hist[n] = max(hist.get(n, 0), bf)
+        ww = bw.copy()
+        bf = optimize(ww, bH, P, C, 20000)
+        if bf > overall + 1e-10:
+            overall = bf
+            print(f"seed {seed} n={n} best {bf:.12f} support {(ww>1e-5).sum()}", flush=True)
+        if bf > 5/9 + 2e-9:
+            queue.put((bf, [format(float(x), ".17f") for x in ww],
+                       [list(map(int, pats[i])) for i in np.nonzero(bH)[0]]))
+    print("seed", seed, "runs", runs, "per n:", {k: round(float(v), 8) for k, v in sorted(hist.items())}, flush=True)
+
+def save(w, p):
+    with open("candidate.json", "w") as fh:
+        json.dump({"weights": [float(x) for x in w] if False else w, "patterns": p}, fh)
+
+if __name__ == "__main__":
+    t = time.time()
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    base_p = [[0,1,2],[0,0,1],[1,1,2],[0,2,2]]
+    with open("candidate.json", "w") as fh:
+        json.dump({"weights": [1,1,1], "patterns": base_p}, fh)
+    best = Fraction(5, 9)
+    q = mp.Queue()
+    procs = [mp.Process(target=worker, args=(seed*2+i+1, t+270, q)) for i in range(2)]
+    for p in procs:
+        p.start()
+    while time.time() - t < 290 and (any(p.is_alive() for p in procs) or not q.empty()):
+        try:
+            f, ws, ps = q.get(timeout=1)
+        except Exception:
+            continue
+        s = exact(ws, ps)
+        if s > best + Fraction(1, 10**9):
+            best = s
+            # write decimal strings as JSON numbers
+            with open("candidate.json", "w") as fh:
+                fh.write('{"weights":[' + ",".join(ws) + '],"patterns":' + json.dumps(ps) + "}")
+            print("IMPROVEMENT", float(s), len(ws), ws, ps[:100], flush=True)
+    for p in procs:
+        p.join(timeout=1)
+        if p.is_alive():
+            p.terminate()
+    print("final exact score", float(best), "minus 5/9 =", float(best - Fraction(5, 9)))
+```
+
+===== USER 10f101fe021f
+Program 1 finished. Exit status: ok. Run time: 271.6 s. candidate.json written: yes. Last 4,000 characters of output:
+
+seed 6062 n=15 best 0.555555555556 support 4
+seed 6061 n=24 best 0.555555555556 support 4
+seed 6061 runs 107 per n: {4: 0.55555556, 5: 0.55555556, 6: 0.55555556, 7: 0.55555556, 8: 0.55555556, 9: 0.55555556, 10: 0.55555556, 11: 0.55555556, 12: 0.55555556, 13: 0.55555556, 14: 0.55555556, 15: 0.55555556, 16: 0.55555556, 18: 0.55555556, 21: 0.55555556, 24: 0.55555556, 27: 0.55555556, 30: 0.55555556}
+seed 6062 runs 132 per n: {4: 0.55555556, 5: 0.55555556, 6: 0.55555556, 7: 0.55555556, 8: 0.55555556, 9: 0.55555556, 10: 0.55555556, 11: 0.55555556, 12: 0.55555556, 13: 0.55555556, 14: 0.55555556, 15: 0.55555556, 16: 0.55555556, 18: 0.55555556, 21: 0.55555556, 24: 0.55555556, 27: 0.55555556, 30: 0.55555556}
+final exact score 0.5555555555555556 minus 5/9 = 0.0
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 10f101fe021f

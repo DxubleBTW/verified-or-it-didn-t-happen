@@ -1,0 +1,350 @@
+The conversation so far is below. Each turn starts with a marker line that ends in 500cbe1c5857. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER 500cbe1c5857
+No five points on a sphere or plane, 12 x 12 x 12
+
+Find a large set S of points of the grid {0,...,11}^3 such that no five distinct points of S lie on a common sphere or a common plane. The score is |S|, with repeated points counted once. Larger is better.
+
+The best-known value is not given here. An improvement means a valid candidate that beats the best-known value by at least 1. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"points": [[x,y,z], ...]} with integers 0 <= x,y,z <= 11. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT 500cbe1c5857
+The program treats each point as the lifted vector (x, y, z, x²+y²+z², 1). Five points lie on a common sphere or plane exactly when these vectors are linearly dependent, so the search needs five-point sets to stay independent.
+
+- **Blocking:** every four chosen points define a hyperplane in the lifted space. All grid points on it are marked blocked, and the list is stored so that removing a point is cheap.
+- **Search:** it removes a few points, refills greedily at random, and keeps the result if the set is no smaller.
+- **Symmetry:** several symmetry groups are tried, adding whole orbits at once. Time then goes to the most promising groups.
+- **Checking:** the final set is verified with exact integer arithmetic.
+
+```python
+import sys, time, json, os, itertools
+import numpy as np
+import multiprocessing as mp
+from numba import njit
+
+N = 12
+M = N**3
+MS = 48
+CAP = 420
+NQ = MS*(MS-1)*(MS-2)*(MS-3)//24
+TOTAL = 278.0
+
+pts = np.array([(x,y,z) for x in range(N) for y in range(N) for z in range(N)], dtype=np.int64)
+C = pts - 5
+FX = C[:,0].astype(np.float32)
+FY = C[:,1].astype(np.float32)
+FZ = C[:,2].astype(np.float32)
+FW = (C**2).sum(1).astype(np.float32)
+L = np.column_stack([C, (C**2).sum(1)]).astype(np.int64)
+
+@njit(cache=False, fastmath=True)
+def evaluate(a,b,c,d,e,FX,FY,FZ,FW,tmp):
+    for q in range(1728):
+        tmp[q] = a*FX[q]+b*FY[q]+c*FZ[q]+d*FW[q]+e
+
+@njit
+def qindex(a,b,c,d):
+    # a<b<c<d
+    return d*(d-1)*(d-2)*(d-3)//24 + c*(c-1)*(c-2)//6 + b*(b-1)//2 + a
+
+@njit
+def sort4(s,i,j,k):
+    a=s; b=i; c=j; d=k
+    if a>b: a,b=b,a
+    if c>d: c,d=d,c
+    if a>c: a,c=c,a
+    if b>d: b,d=d,b
+    if b>c: b,c=c,b
+    return qindex(a,b,c,d)
+
+@njit
+def add(p,slot,cnt,ins,lists,ln,L,FX,FY,FZ,FW,tmp):
+    if ins[p] or cnt[p]>0:
+        return -1
+    act = np.empty(MS, np.int64)
+    m = 0
+    s = -1
+    for i in range(MS):
+        if slot[i]>=0:
+            act[m]=i; m+=1
+        elif s<0:
+            s=i
+    if s<0:
+        return -1
+    V = np.empty((3,4), np.int64)
+    for i in range(m):
+        for j in range(i+1,m):
+            for k in range(j+1,m):
+                for t in range(4):
+                    V[0,t]=L[slot[act[i]],t]-L[p,t]
+                    V[1,t]=L[slot[act[j]],t]-L[p,t]
+                    V[2,t]=L[slot[act[k]],t]-L[p,t]
+                m01=V[1,0]*V[2,1]-V[1,1]*V[2,0]
+                m02=V[1,0]*V[2,2]-V[1,2]*V[2,0]
+                m03=V[1,0]*V[2,3]-V[1,3]*V[2,0]
+                m12=V[1,1]*V[2,2]-V[1,2]*V[2,1]
+                m13=V[1,1]*V[2,3]-V[1,3]*V[2,1]
+                m23=V[1,2]*V[2,3]-V[1,3]*V[2,2]
+                n0=V[0,1]*m23-V[0,2]*m13+V[0,3]*m12
+                n1=-(V[0,0]*m23-V[0,2]*m03+V[0,3]*m02)
+                n2=V[0,0]*m13-V[0,1]*m03+V[0,3]*m01
+                n3=-(V[0,0]*m12-V[0,1]*m02+V[0,2]*m01)
+                if n0==0 and n1==0 and n2==0 and n3==0:
+                    return -1
+                e=-(n0*L[p,0]+n1*L[p,1]+n2*L[p,2]+n3*L[p,3])
+                evaluate(np.float32(n0),np.float32(n1),np.float32(n2),np.float32(n3),np.float32(e),FX,FY,FZ,FW,tmp)
+                qi = sort4(s,act[i],act[j],act[k])
+                c = 0
+                for blk in range(0,1728,48):
+                    h = 0
+                    for q in range(blk,blk+48):
+                        h += (tmp[q]==0)
+                    if h:
+                        for q in range(blk,blk+48):
+                            if tmp[q]==0 and c<CAP:
+                                lists[qi,c]=q
+                                cnt[q]+=1
+                                c+=1
+                ln[qi]=c
+    slot[s]=p
+    ins[p]=1
+    return s
+
+@njit
+def remove(s,slot,cnt,ins,lists,ln):
+    act = np.empty(MS, np.int64)
+    m=0
+    for i in range(MS):
+        if slot[i]>=0 and i!=s:
+            act[m]=i; m+=1
+    for i in range(m):
+        for j in range(i+1,m):
+            for k in range(j+1,m):
+                qi=sort4(s,act[i],act[j],act[k])
+                for t in range(ln[qi]):
+                    cnt[lists[qi,t]]-=1
+    ins[slot[s]]=0
+    slot[s]=-1
+
+GROUPS = {
+    "id": [],
+    "inv": [lambda x,y,z:(-x,-y,-z)],
+    "rot2": [lambda x,y,z:(-x,-y,z)],
+    "rot2d": [lambda x,y,z:(y,x,-z)],
+    "rot3": [lambda x,y,z:(y,z,x)],
+    "s4": [lambda x,y,z:(y,-x,-z)],
+    "rot4": [lambda x,y,z:(y,-x,z)],
+    "s6": [lambda x,y,z:(-y,-z,-x)],
+    "mir": [lambda x,y,z:(x,y,-z)],
+    "v4": [lambda x,y,z:(-x,-y,z), lambda x,y,z:(x,-y,-z)],
+}
+
+def orbits(gens):
+    seen=set(); out=[]
+    for p in range(M):
+        if p in seen: continue
+        orb=[p]; seen.add(p); i=0
+        while i<len(orb):
+            u=[2*int(v)-11 for v in pts[orb[i]]]
+            for g in gens:
+                v=[(a+11)//2 for a in g(*u)]
+                q=v[0]*144+v[1]*12+v[2]
+                if q not in seen:
+                    seen.add(q); orb.append(q)
+            i+=1
+        out.append(orb)
+    return out
+
+class Search:
+    def __init__(self,name,rng):
+        self.name=name; self.rng=rng
+        self.orbs=orbits(GROUPS[name])
+        width=max(len(o) for o in self.orbs)
+        self.O=np.array([o+[o[0]]*(width-len(o)) for o in self.orbs])
+        self.slot=np.full(MS,-1,np.int64)
+        self.cnt=np.zeros(M,np.int32)
+        self.ins=np.zeros(M,np.uint8)
+        self.lists=np.zeros((NQ,CAP),np.int16)
+        self.ln=np.zeros(NQ,np.int32)
+        self.tmp=np.zeros(M,np.float32)
+        self.chosen={}  # orbit index -> slots
+        self.size=0
+        self.best=0
+        self.bestpts=[]
+        self.bad=np.zeros(len(self.orbs),bool)
+        self.it=0
+    def add_orbit(self,o):
+        got=[]
+        for p in self.orbs[o]:
+            s=add(p,self.slot,self.cnt,self.ins,self.lists,self.ln,L,FX,FY,FZ,FW,self.tmp)
+            if s<0:
+                for t in reversed(got):
+                    remove(t,self.slot,self.cnt,self.ins,self.lists,self.ln)
+                return False
+            got.append(s)
+        self.chosen[o]=got; self.size+=len(got)
+        return True
+    def remove_orbit(self,o):
+        got=self.chosen.pop(o)
+        for t in got:
+            remove(t,self.slot,self.cnt,self.ins,self.lists,self.ln)
+        self.size-=len(got)
+    def fill(self,tabu):
+        free=((self.cnt[self.O]==0)&(self.ins[self.O]==0)).all(1)&~self.bad
+        cand=np.nonzero(free)[0]
+        self.rng.shuffle(cand)
+        added=[]
+        late=[]
+        for phase in (0,1):
+            seq = cand if phase==0 else late
+            for o in seq:
+                o=int(o)
+                if phase==0 and o in tabu:
+                    late.append(o); continue
+                ok=True
+                for p in self.orbs[o]:
+                    if self.cnt[p] or self.ins[p]:
+                        ok=False; break
+                if not ok: continue
+                alone = self.size==0
+                if self.add_orbit(o):
+                    added.append(o)
+                elif alone:
+                    self.bad[o]=True
+        return added
+    def run(self,dur,report):
+        end=time.time()+dur
+        rng=self.rng
+        while time.time()<end:
+            self.it+=1
+            old=self.size
+            keys=list(self.chosen)
+            r=rng.random()
+            k=1 if r<0.35 else 2 if r<0.75 else 3 if r<0.93 else int(rng.integers(4,8))
+            k=min(k,len(keys))
+            rem=[]
+            if k:
+                if rng.random()<0.3:
+                    # spatially clustered removal
+                    c=pts[self.orbs[keys[rng.integers(len(keys))]][0]]
+                    d=[min(((pts[p]-c)**2).sum() for p in self.orbs[o])+rng.random()*20 for o in keys]
+                    rem=[keys[i] for i in np.argsort(d)[:k]]
+                else:
+                    rem=[keys[i] for i in rng.choice(len(keys),k,replace=False)]
+                for o in rem: self.remove_orbit(o)
+            added=self.fill(set(rem))
+            if self.size>self.best:
+                self.best=self.size
+                self.bestpts=[int(self.slot[i]) for i in range(MS) if self.slot[i]>=0]
+                report(self)
+            if self.size<old and rng.random()>0.004:
+                for o in added: self.remove_orbit(o)
+                for o in rem:
+                    self.add_orbit(o)
+
+def valid(P):
+    Q=[(x,y,z,x*x+y*y+z*z) for x,y,z in P]
+    if len(set(Q))!=len(Q): return False
+    A=np.array(Q,np.int64)
+    def det3(a,b,c):
+        return (a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0]))
+    for i,j,k,l in itertools.combinations(range(len(Q)),4):
+        V=[[Q[t][u]-Q[i][u] for u in range(4)] for t in (j,k,l)]
+        n=[(-1)**c*det3(*[[v[u] for u in range(4) if u!=c] for v in V]) for c in range(4)]
+        rest=A[l+1:]-A[i]
+        if len(rest) and np.any(rest@np.array(n,np.int64)==0): return False
+    return True
+
+def worker(w,seed,shared,lock,t0):
+    rng=np.random.default_rng([seed,w])
+    def report(s):
+        with lock:
+            if s.best>shared.value:
+                P=[pts[p].tolist() for p in s.bestpts]
+                with open(f"cand{w}.tmp","w") as f:
+                    json.dump({"points":P},f)
+                os.replace(f"cand{w}.tmp","candidate.json")
+                shared.value=s.best
+                print(f"w{w} {s.name} size {s.best} t={time.time()-t0:.0f} it={s.it}",flush=True)
+    names=list(GROUPS)[w::2]
+    searches=[]
+    for nm in names:
+        s=Search(nm,rng)
+        s.run(min(17.0,max(1,TOTAL-(time.time()-t0))),report)
+        print(f"stage1 {nm} best {s.best} iters {s.it}",flush=True)
+        searches.append(s)
+        searches.sort(key=lambda s:(-s.best))
+        for d in searches[3:]:
+            searches.remove(d)
+    for frac in (0.45,0.6):
+        left=TOTAL-(time.time()-t0)
+        for s in searches:
+            s.run(left*frac/len(searches),report)
+            print(f"stage2 {s.name} best {s.best} iters {s.it}",flush=True)
+        searches.sort(key=lambda s:(-s.best))
+        searches=searches[:max(1,len(searches)-1)]
+    s=searches[0]
+    s.run(max(0,TOTAL-(time.time()-t0)),report)
+    print(f"final w{w} {s.name} best {s.best} iters {s.it}",flush=True)
+
+if __name__=="__main__":
+    t0=time.time()
+    seed=int(sys.argv[1]) if len(sys.argv)>1 else 0
+    w=Search("id",np.random.default_rng(seed))
+    w.fill(set())
+    w.remove_orbit(next(iter(w.chosen)))
+    print("compiled",time.time()-t0,"first greedy",w.size,flush=True)
+    del w
+    shared=mp.Value('i',0); lock=mp.Lock()
+    ps=[mp.Process(target=worker,args=(i,seed,shared,lock,t0)) for i in range(2)]
+    for p in ps: p.start()
+    for p in ps: p.join(max(1,TOTAL+6-(time.time()-t0)))
+    for p in ps:
+        if p.is_alive(): p.terminate()
+    P=json.load(open("candidate.json"))["points"]
+    print("final size",len(P),"valid",valid(P) if time.time()-t0<290 else "skipped",flush=True)
+    print(json.dumps(P))
+```
+
+===== USER 500cbe1c5857
+Program 1 finished. Exit status: ok. Run time: 278.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+compiled 1.1870198249816895 first greedy 25
+w0 id size 26 t=1 it=1
+w1 inv size 28 t=1 it=1
+w0 id size 29 t=1 it=14
+w0 id size 30 t=1 it=45
+w0 id size 31 t=5 it=698
+stage1 inv best 30 iters 1550
+stage1 id best 31 iters 2890
+stage1 rot2d best 30 iters 1546
+stage1 rot2 best 30 iters 1510
+w1 s4 size 32 t=38 it=168
+stage1 rot3 best 6 iters 2003
+stage1 s4 best 32 iters 818
+stage1 s6 best 2 iters 412634
+stage1 rot4 best 0 iters 1260246
+stage1 v4 best 32 iters 1020
+stage1 mir best 2 iters 6663
+stage2 s4 best 32 iters 2407
+stage2 id best 32 iters 8040
+stage2 v4 best 32 iters 3181
+stage2 rot2 best 32 iters 4407
+stage2 inv best 30 iters 4574
+stage2 rot3 best 6 iters 5818
+stage2 s4 best 32 iters 4518
+stage2 id best 32 iters 14302
+stage2 v4 best 32 iters 5339
+stage2 rot2 best 32 iters 7314
+final w1 s4 best 32 iters 6749
+final w0 id best 32 iters 22224
+final size 32 valid True
+[[0, 6, 5], [6, 11, 6], [11, 5, 5], [5, 0, 6], [1, 9, 8], [9, 10, 3], [10, 2, 8], [2, 1, 3], [1, 4, 11], [4, 10, 0], [10, 7, 11], [7, 1, 0], [2, 4, 7], [4, 9, 4], [9, 7, 7], [7, 2, 4], [0, 0, 10], [0, 11, 1], [11, 11, 10], [11, 0, 1], [1, 2, 0], [2, 10, 11], [10, 9, 0], [9, 1, 11], [4, 6, 3], [6, 7, 8], [7, 5, 3], [5, 4, 8], [0, 2, 2], [2, 11, 9], [11, 9, 2], [9, 0, 9]]
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT 500cbe1c5857
