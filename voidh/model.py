@@ -102,6 +102,22 @@ def account_email() -> str | None:
         return None
 
 
+class UnexpectedReply(RuntimeError):
+    """The model answered, but the envelope is not what we expect. Kept on disk, never retried by itself."""
+
+
+def append_line(path: Path, entry: dict) -> None:
+    """Add one JSON line. If a crash cut the last line short, start on a new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(entry, ensure_ascii=False).encode("utf-8") + b"\n"
+    with open(path, "ab+") as f:
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = b"\n" + line
+        f.write(line)
+
+
 def scrub(text: str, email: str) -> str:
     """Take the account address and the computer's user name out of a text, and change nothing else."""
     text = re.sub(re.escape(email), "[email removed]", text, flags=re.I)
@@ -162,21 +178,16 @@ def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> t
     result = data.get("result")
     if data.get("is_error") or data.get("subtype", "success") != "success":
         _fail("is_error or non-success result", result if isinstance(result, str) else "", out)
-    if not isinstance(result, str) or not result.strip():
-        _fail("no result text", err, out)
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    if not usage.get("output_tokens"):
-        _fail("no model output", result, out)
+    tokens, text = usage.get("output_tokens"), result if isinstance(result, str) else ""
+    if tokens == 0 or (tokens is None and not text.strip()):
+        _fail("no model output", text or err, out)
     model_usage = data.get("modelUsage") if isinstance(data.get("modelUsage"), dict) else {}
-    if not any(k.startswith(model) for k in model_usage):
-        _fail("answer came from another model: " + ", ".join(model_usage), raw=out)
+    if tokens is None or not isinstance(result, str) or not any(k.startswith(model) for k in model_usage):
+        error = UnexpectedReply(f"output tokens {tokens}, models {list(model_usage)}")
+        error.data = data
+        raise error
     return Answer(result, usage, data.get("session_id"), model_usage), data
-
-
-def _log(path: Path, entry: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def _save(path: Path, data: dict) -> None:
@@ -211,14 +222,18 @@ def ask(model: str, system: str, messages: list[dict], save_to: Path, *,
         _save(save_to, data)
         entry.update(outcome="ok", reason="")
         return answer
+    except UnexpectedReply as e:
+        _save(save_to.with_suffix(".unexpected.json"), e.data)
+        entry.update(outcome="unexpected", reason=str(e))
+        raise
     except UsageLimit as e:
-        entry.update(outcome="usage_limit", reason=scrub(str(e), email), reset=e.reset, raw=getattr(e, "raw", "")[:20000])
+        entry.update(outcome="usage_limit", reason=scrub(str(e), email), reset=e.reset, raw=getattr(e, "raw", ""))
         raise
     except TransportError as e:
-        entry.update(outcome="transport_error", reason=scrub(str(e), email), raw=getattr(e, "raw", "")[:200000])
+        entry.update(outcome="transport_error", reason=scrub(str(e), email), raw=getattr(e, "raw", ""))
         raise
     finally:
         entry["seconds"] = round(time.monotonic() - start, 3)
-        _log(save_to.parent / "attempts.jsonl", entry)
+        append_line(save_to.parent / "attempts.jsonl", entry)
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)

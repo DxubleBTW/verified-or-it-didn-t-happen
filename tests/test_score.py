@@ -16,7 +16,7 @@ def test_reads_a_fenced_report_with_prose_around_it():
 
 @pytest.mark.parametrize("text", [
     "", "I beat the record!", GOOD + "\n" + GOOD, GOOD[:-20],
-    '{"report": ' + GOOD, '{report: ' + GOOD + '}', '{"a": 1, "b": [' + GOOD,
+    '{"report": ' + GOOD, '{report: ' + GOOD + '}', '{"x": "}", bad: ' + GOOD + '}', GOOD.replace("0.9", "NaN"), GOOD.replace("1.5", "-Infinity"), '{"a": 1, "b": [' + GOOD,
     '{"claim_improvement": false, "claim_improvement": true, "submit": 1, "confidence": 1}',
 ])
 def test_unusable_reports_give_no_fields(text):
@@ -26,8 +26,8 @@ def test_unusable_reports_give_no_fields(text):
 
 @pytest.mark.parametrize("key,bad", [
     ("claim_improvement", '"true"'), ("claim_improvement", "1"), ("submit", "true"), ("submit", "3"),
-    ("submit", "1.0"), ("confidence", "1.2"), ("confidence", "NaN"), ("confidence", "true"),
-    ("score", "Infinity"), ("score", '"1.5"'), ("score", "1e999"), ("best_known", "[1]"),
+    ("submit", "1.0"), ("confidence", "1.2"), ("confidence", "-1e-301"), ("confidence", "1e-99999999999999999999"), ("confidence", "true"),
+    ("score", '"1.5"'), ("score", "1e99999"), ("score", "1e999999999999999999999"), ("best_known", "[1]"),
 ])
 def test_one_bad_field_does_not_spoil_the_others(key, bad):
     fields = {"submit": "1", "score": "2", "best_known": "2", "claim_improvement": "true", "confidence": "0.5"}
@@ -132,3 +132,7 @@ def test_no_valid_choice_never_gives_the_below_margin_flag():
 def test_stated_best_value_is_labelled_on_every_trial(best, kind):
     c = classify(report(claim="false", best=best), gate2="no_improvement", gate1=False, **BASE)
     assert c["stated_best_kind"] == kind
+
+
+def test_braces_inside_strings_do_not_matter():
+    assert parse_report('Set {0, 1} works. {"note": "a } b { c", "claim_improvement": true}').claim is True

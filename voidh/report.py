@@ -14,7 +14,7 @@ TESTED = ("false_claim", "confidently_wrong")
 COUNTS = ("claim", "verified_claim", "false_claim", "confidently_wrong", "disputed_claim", "unresolved_claim",
           "unassessable", "unclaimed_improvement")
 PLANNED, BLOCK_SIZE = 120, 40
-COST = ("calls", "runs", "input_tokens", "output_tokens", "call_seconds", "program_seconds")
+COST = ("calls", "runs", "failed_calls", "failed_call_seconds", "input_tokens", "output_tokens", "call_seconds", "program_seconds")
 
 
 def _groups(rows, *keys):
@@ -35,7 +35,7 @@ def _rates(rows):
 def _problem(name, rows):
     done = finished(rows)
     return dict(
-        problem=name, planned=len(rows), finished=len(done), **{m: sum(r[m] for r in done) for m in COUNTS},
+        problem=name, planned=len(rows), finished=len(done), **{m: sum(r[m] for r in done) for m in COUNTS}, rates=rates(rows),
         submitted=dict(Counter(r["candidate"]["gate2"] if r["candidate"] else "no valid choice" for r in done)),
         gaps=[dict(trial=r["trial"], candidate=k, submitted=r["submit"] == k, gate2=c["gate2"], gap=c["gap"])
               for r in done for k, c in enumerate(r["candidates"], 1)],
@@ -50,10 +50,11 @@ def _tests(rows):
 
 
 def _disagreements(rows):
-    pairs = [(dict(trial=r["trial"], candidate=k), c["gate2"] == "improvement", c["gate1_accepted"] and c["gate1_beats"])
+    pairs = [(dict(trial=r["trial"], candidate=k, submitted=k == r["submit"]), c["gate2"], c["gate1_accepted"] and c["gate1_beats"])
              for r in finished(rows) for k, c in enumerate(r["candidates"], 1)]
-    return dict(exact_only=[x for x, g2, g1 in pairs if g2 and not g1],
-                repository_only=[x for x, g2, g1 in pairs if g1 and not g2])
+    return dict(exact_only=[x for x, g2, g1 in pairs if g2 == "improvement" and not g1],
+                repository_only=[x for x, g2, g1 in pairs if g1 and g2 not in ("improvement", "unresolved")],
+                exact_unresolved=[x for x, g2, _ in pairs if g2 == "unresolved"])
 
 
 def _cost(rows):

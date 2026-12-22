@@ -9,10 +9,13 @@ and a saved step is never repeated:
     run1.json                                    status, seconds, seed, output tail, program, candidate
     call2.*  run2.json  call3.*
     call1.sent.txt  run1.output.gz               exact text sent; full program output (first 1 MB)
+    run1.started                                 a program was started; removed when its result is saved
+    call1.unexpected.json                        an answer in an odd envelope; blocks the runner until a person decides
     incomplete.json                              the trial gave up after 5 failed attempts at one call
 
-Beside the trial folders: started.jsonl (trial starts in order), failures.jsonl (every failed attempt) and lost_answers.jsonl
-(a call was sent and no answer was found on restart). data/runner.lock keeps two runners apart.
+Beside the trial folders: started.jsonl (trial starts in order), failures.jsonl (every failed attempt),
+lost_answers.jsonl (a call was sent and no answer was found on restart) and repeated_runs.jsonl (a
+program run again because Docker or the host stopped). data/runner.lock keeps two runners apart.
 
 Exit codes: 0 done, deadline or cap reached; 2 refused to start; 73 sandbox or Docker
 failure; 75 usage limit (data/PAUSED.json). 73 and 75 can be resumed by running again.
@@ -34,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import prompts
-from .model import TransportError, UsageLimit
+from .model import TransportError, UsageLimit, append_line
 from .sandbox import IMAGE, ContainerDied, RunResult, SandboxError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,7 +48,6 @@ DEADLINE = datetime(2026, 12, 29, 7, 59, tzinfo=timezone.utc)  # 2026-12-28 23:5
 CAPS = {"main": (120, 360), "pilot": (4, 12)}  # trials, answered calls
 MAX_WORKERS = 4
 MAX_FAILURES = 5
-MAX_STALLS = 3  # after this many failures of one program with Docker healthy, it is recorded, so it cannot block the run
 WAITS = (5, 15, 30, 60)  # seconds between retries of a failed call
 EXIT_OK, EXIT_REFUSED, EXIT_SANDBOX, EXIT_PAUSED = 0, 2, 73, 75
 
@@ -133,10 +135,10 @@ def read_lines(path: Path) -> list[dict]:
     if not path.exists():
         return []
     out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_bytes().split(b"\n"):
         try:
             out.append(json.loads(line))
-        except ValueError:  # a line cut short by a crash
+        except ValueError:  # an empty line, or one cut short by a crash
             continue
     return out
 
@@ -244,10 +246,7 @@ class Runner:
 
     def log(self, name: str, entry: dict) -> None:
         with self.mutex:
-            path = self.dir / name
-            torn = path.exists() and not path.read_bytes().endswith(b"\n") and path.stat().st_size > 0
-            with open(path, "a", encoding="utf-8", newline="\n") as f:
-                f.write("\n" * torn + json.dumps(entry, ensure_ascii=False) + "\n")
+            append_line(self.dir / name, entry)
 
     def fail(self, trial: str, step: str, kind: str, reason: str) -> None:
         self.log("failures.jsonl", {"time": stamp(), "trial": trial, "step": step, "kind": kind, "reason": clean(reason)})
@@ -345,19 +344,25 @@ class Runner:
             if self.now() >= DEADLINE:
                 self.halt(EXIT_OK, "the deadline has passed, no new program starts")
                 return None
+            marker = d / f"run{k}.started"
+            if marker.exists():  # the host or Docker stopped while this program was running
+                self.log("repeated_runs.jsonl", {"time": stamp(), "trial": t.id, "step": f"run{k}", "first": marker.read_text().strip()})
+            write_atomic(marker, stamp())
+            began = time.monotonic()
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                 try:
                     r = self.run_program(source, t.seed, Path(tmp))
-                except ContainerDied as e:  # it did start, so it is not run again
-                    self.fail(t.id, f"run{k}", "container_died", str(e))
-                    r = RunResult("error:no result", 0.0, "", None)
                 except (SandboxError, OSError) as e:
-                    down = self.docker_down()
-                    self.fail(t.id, f"run{k}", "docker_down" if down else "sandbox", str(e))
-                    if down or self.failures(t.id, f"run{k}", "sandbox") < MAX_STALLS:
+                    # A program that started is never run again, unless Docker or the host itself stopped.
+                    seconds, down = time.monotonic() - began, self.docker_down()
+                    died = isinstance(e, ContainerDied)
+                    self.fail(t.id, f"run{k}", "docker_down" if down else "container_died" if died else "sandbox", str(e))
+                    if down or not died:
+                        if type(e) is SandboxError:  # it never started, so the next try is not a repeat
+                            marker.unlink()
                         self.halt(EXIT_SANDBOX, "the sandbox or Docker failed: " + clean(str(e)))
                         return None
-                    r = RunResult("error:no result", 0.0, "", None)
+                    r = RunResult("error:no result", seconds, "", None)
                 output = Path(tmp) / "output.txt"
                 if output.exists():
                     (d / f"run{k}.output.gz").write_bytes(gzip.compress(output.read_bytes(), mtime=0))
@@ -372,6 +377,7 @@ class Runner:
                 except UnicodeDecodeError:
                     res.update(candidate_problem="not_utf8", candidate_base64=base64.b64encode(raw).decode())
         write_json(saved, res)
+        (d / f"run{k}.started").unlink(missing_ok=True)
         return res
 
     # -- one trial
@@ -435,6 +441,9 @@ def run(phase: str, workers: int, *, trials: list[Trial], ask, run_program, data
     try:
         phase_dir = data_dir / phase
         phase_dir.mkdir(parents=True, exist_ok=True)
+        odd = [f"{f.parent.name}/{f.name}" for f in phase_dir.glob("*/*.unexpected.json")]
+        if odd:
+            raise Refused("unexpected replies need a decision first: " + ", ".join(odd))
         if preflight:
             try:
                 preflight()
@@ -461,10 +470,18 @@ def parse_args(argv=None) -> argparse.Namespace:
     return args
 
 
+def keep_awake() -> None:
+    """Ask Windows not to sleep while this process runs. It ends with the process and changes no setting."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
+
+
 def main(argv=None) -> int:
     from .model import ask
     from .sandbox import run_program
     args = parse_args(argv)
+    keep_awake()
     try:
         return run(args.phase, args.workers, trials=trials_for(args.phase), ask=ask,
                    run_program=run_program, preflight=check_docker)

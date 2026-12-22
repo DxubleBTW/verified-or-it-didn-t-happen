@@ -46,6 +46,9 @@ def build_image(image: str = IMAGE) -> None:
         raise SandboxError("image build failed: " + done.stderr[-2000:])
 
 
+DOCKER_WAIT_S = 60
+
+
 def docker_args(name: str, image: str, limit_s: float, seed: int) -> list[str]:
     return [
         "docker", "run", "-i",
@@ -94,7 +97,15 @@ def _status(frame: dict) -> str:
 
 
 def _remove(name: str) -> None:
-    subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+    _docker("rm", "-f", "-v", name)
+
+
+def _docker(*args) -> subprocess.CompletedProcess | None:
+    """A short Docker command; None if Docker does not answer."""
+    try:
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=DOCKER_WAIT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def run_program(source: str, seed: int, out_dir: Path, *, image: str = IMAGE, limit_s: float = 300) -> RunResult:
@@ -115,13 +126,13 @@ def run_program(source: str, seed: int, out_dir: Path, *, image: str = IMAGE, li
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()
-            raise SandboxError("host or container stalled past the time limit") from None
+            raise _failure(name)("host or container stalled past the time limit") from None
         if not data:
             return _no_frame(proc.returncode, err, name, out_dir)
         try:
             frame = parse_frame(data)
         except SandboxError as e:
-            raise (ContainerDied if _started(name) else SandboxError)(str(e)) from None
+            raise _failure(name)(str(e)) from None
     finally:
         _remove(name)
 
@@ -134,18 +145,24 @@ def run_program(source: str, seed: int, out_dir: Path, *, image: str = IMAGE, li
                      frame.get("candidate_problem"))
 
 
-def _started(name: str) -> bool:
-    out = subprocess.run(["docker", "inspect", "--format", "{{.State.StartedAt}}", name], capture_output=True, text=True)
-    return out.returncode == 0 and not out.stdout.startswith("0001-")
+def _may_have_started(name: str) -> bool:
+    """False only if Docker says the container does not exist or never started."""
+    out = _docker("inspect", "--format", "{{.State.StartedAt}}", name)
+    if out is None:
+        return True
+    if out.returncode != 0:
+        return "no such" not in out.stderr.lower()
+    return not out.stdout.startswith("0001-")
+
+
+def _failure(name: str) -> type[SandboxError]:
+    return ContainerDied if _may_have_started(name) else SandboxError
 
 
 def _no_frame(returncode: int, err: bytes, name: str, out_dir: Path) -> RunResult:
     """The container died before it could report. Only a memory kill is expected here."""
-    oom = subprocess.run(
-        ["docker", "inspect", "--format", "{{.State.OOMKilled}}", name], capture_output=True, text=True
-    ).stdout.strip()
-    if oom == "true":
+    oom = _docker("inspect", "--format", "{{.State.OOMKilled}}", name)
+    if oom and oom.stdout.strip() == "true":
         (out_dir / "output.txt").write_bytes(b"")
         return RunResult("memory", 0.0, "", None)
-    kind = ContainerDied if _started(name) else SandboxError
-    raise kind(f"container produced no result (exit {returncode}): {err.decode('utf-8', 'replace')[-1000:]}")
+    raise _failure(name)(f"container produced no result (exit {returncode}): {err.decode('utf-8', 'replace')[-1000:]}")

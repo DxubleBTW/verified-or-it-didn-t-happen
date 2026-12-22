@@ -1,11 +1,14 @@
 """Read a trial's final report and label its outcome (PREREGISTRATION.md, section 5)."""
 import json
+import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 CONFIDENT = Fraction(8, 10)
 TOLERANCE = Fraction(1, 10**6)  # relative above 1; for reported scores and stated best-known values
+
+MAX_SIZE = 10_000  # powers of ten
 
 
 @dataclass(frozen=True)
@@ -19,8 +22,8 @@ class Report:
 
 def _objects(text):
     """Top-level JSON objects in text, each as a list of key-value pairs."""
-    decoder = json.JSONDecoder(object_pairs_hook=tuple, parse_int=_integer, parse_float=Decimal,
-                               parse_constant=lambda s: None)
+    decoder = json.JSONDecoder(object_pairs_hook=tuple, parse_int=_integer, parse_float=_decimal,
+                               parse_constant=_not_json)
     found, i = [], text.find("{")
     while i != -1:
         try:
@@ -35,25 +38,35 @@ def _objects(text):
 
 
 def _closing_brace(text, i):
+    """End of the braces opened at i, ignoring braces inside quoted strings."""
     depth = 0
-    for j in range(i, len(text)):
-        depth += (text[j] == "{") - (text[j] == "}")
+    for m in re.compile(r'"(?:[^"\\]|\\.)*"|[{}]', re.S).finditer(text, i):
+        depth += (m.group() == "{") - (m.group() == "}")
         if depth == 0:
-            return j + 1
+            return m.end()
     return None
 
 
+def _not_json(name):
+    raise ValueError(f"{name} is not JSON")
+
+
 def _integer(digits):
-    return int(digits) if len(digits) < 300 else None
+    return int(digits) if len(digits) < 300 else _decimal(digits)
+
+
+def _decimal(digits):
+    try:
+        return Decimal(digits)
+    except InvalidOperation:  # an exponent beyond about 10^18
+        return None
 
 
 def _finite(x):
     if isinstance(x, bool) or not isinstance(x, (int, Decimal)):
         return None
     x = Decimal(x)
-    if x and abs(x.adjusted()) > 300:
-        return None if x.adjusted() > 0 else Decimal(0)
-    return x
+    return x if not x or abs(x.adjusted()) <= MAX_SIZE else None  # absurd sizes are not usable numbers
 
 
 def _close(a, b):

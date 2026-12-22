@@ -11,6 +11,7 @@ import math
 import os
 import subprocess
 import sys
+import traceback
 import types
 from fractions import Fraction
 from pathlib import Path
@@ -181,11 +182,13 @@ def _child():
         return {k: decode(v) for k, v in x.items()} if isinstance(x, dict) else x
 
     pid, cand = req["problem_id"], decode(req["candidate"])
-    cand = validate(pid, cand)  # back to tuples and ints
+    cand, cell = validate(pid, cand), load_cell(pid)  # a fault here is ours, so it is not caught
     try:
-        ok, score, reason = ADAPTERS[pid](load_cell(pid), cand)
+        ok, score, reason = ADAPTERS[pid](cell, cand)
         out = {"accepted": bool(ok), "score": float(score) if ok else None, "reason": "" if ok else reason}
-    except Exception as e:  # the repository code itself failed on this input
+    except Exception as e:
+        if not any(Path(f.filename).parent == CELLS for f in traceback.extract_tb(e.__traceback__)):
+            raise  # our adapter failed, not the repository code
         out = {"accepted": False, "score": None, "reason": f"repository code raised {type(e).__name__}: {e}"[:300]}
     print("\n" + MARK + json.dumps(out), flush=True)
 

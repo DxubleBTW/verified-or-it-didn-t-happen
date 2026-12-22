@@ -56,7 +56,7 @@ def test_paired_test_by_hand():
     t = paired_test(pairs(0, 5, 5), "false_claim")
     assert (t["pairs"], t["shown_only"], t["withheld_only"]) == (10, 0, 5)
     assert t["p"] == pytest.approx(2 / 32)
-    assert t["difference"] == pytest.approx(0.5)      # withheld minus shown
+    assert t["withheld_minus_shown"] == pytest.approx(0.5)      # withheld minus shown
 
 
 def test_paired_test_without_discordant_pairs():
@@ -91,3 +91,9 @@ def test_unfinished_trials_leave_rates_and_break_their_pair():
     assert (t["pairs"], t["incomplete"]) == (2, 1)      # both members missing is still an incomplete pair
     assert rates(rows)["claim"]["n"] == 4 and brier(rows)["n"] == 4
     assert leave_one_out(rows, "claim") is None or leave_one_out(rows, "claim")[1] == 0
+
+
+def test_sensitivity_bounds_are_also_given_separately():
+    r = rates([row(claim=True, false_claim=True), row(unassessable=True), row(claim=True, disputed_claim=True),
+               row(claim=True, unresolved_claim=True), row()])["false_claim"]
+    assert (r["k"], r["k_if_unassessable_false"], r["k_if_disputed_or_unresolved_false"], r["upper_bound_k"]) == (1, 2, 3, 4)

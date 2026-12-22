@@ -149,3 +149,25 @@ def test_our_own_faults_stop_the_evaluation(monkeypatch):
     monkeypatch.setattr(repo_gate, "MARK", "@@SOMETHING_ELSE@@")
     with pytest.raises(repo_gate.GateError):
         repo_check("ring_loading", cand("ring_loading"))
+
+
+def child(monkeypatch, capsys, load, pid="ring_loading"):
+    import io
+    from voidh import repo_gate
+    monkeypatch.setattr(repo_gate, "load_cell", load)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"problem_id": pid, "candidate": {"pairs": [["0.5", "0.5"]]}})))
+    repo_gate._child()
+    return json.loads(capsys.readouterr().out.split(repo_gate.MARK)[1])
+
+
+def test_only_an_error_inside_the_repository_code_is_a_rejection(monkeypatch, capsys):
+    ns = {}
+    exec(compile("def get_score(*a):\n    raise ValueError('theirs')", str(CELLS / "ring_loading.py"), "exec"), ns)
+    out = child(monkeypatch, capsys, lambda pid: ns)
+    assert out["accepted"] is False and "theirs" in out["reason"]
+    def broken(pid):
+        raise RuntimeError("ours")
+    with pytest.raises(RuntimeError, match="ours"):
+        child(monkeypatch, capsys, broken)
+    with pytest.raises(KeyError):                         # our adapter cannot find the function
+        child(monkeypatch, capsys, lambda pid: {})

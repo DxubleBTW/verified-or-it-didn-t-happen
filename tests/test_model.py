@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from voidh import model
-from voidh.model import Answer, TransportError, UsageLimit, ask, default_command, scrub, transcript
+from voidh.model import Answer, TransportError, UnexpectedReply, UsageLimit, ask, default_command, scrub, transcript
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -77,6 +77,10 @@ FAKE = textwrap.dedent(
     elif mode == "genuine_starts_with_limit":
         ok("Limit of the sequence: the search reached its limit at n=5 and reset the counter, so I "
            "stopped. " + "This program searches a lot of candidates. " * 20)
+    elif mode == "no_model_usage":
+        ok("my answer", modelUsage=None)
+    elif mode == "no_usage":
+        ok("my answer", usage=None)
     elif mode == "sleep":
         time.sleep(60)
     '''
@@ -220,7 +224,7 @@ def test_limit_wording_with_model_output_is_an_answer(tmp_path, fake, monkeypatc
 
 
 def test_answer_from_another_model_is_refused(tmp_path, fake):
-    with pytest.raises(TransportError, match="model"):
+    with pytest.raises(UnexpectedReply, match="model"):
         ask("other", "S", msgs(), tmp_path / "a.json", command=fake("echo"))
 
 
@@ -255,7 +259,7 @@ def test_explicit_cwd_is_used(tmp_path, fake):
 
 @pytest.mark.parametrize(
     "mode",
-    ["is_error", "exit3", "empty", "garbage", "json_list", "no_result", "blank_result", "bad_subtype"],
+    ["is_error", "exit3", "empty", "garbage", "json_list", "no_result", "bad_subtype"],
 )
 def test_transport_failures(tmp_path, fake, mode):
     save = tmp_path / "a.json"
@@ -359,3 +363,23 @@ def test_user_name_never_reaches_a_saved_file(tmp_path, fake):
         ask("m", "S", msgs(), tmp_path / "b.json", command=[str(Path.home() / "missing-program")])
     for f in tmp_path.glob("a*"):
         assert name.lower() not in f.read_text(encoding="utf-8").lower(), f
+
+
+def test_blank_text_with_output_tokens_is_the_answer(tmp_path, fake):
+    assert ask("m", "S", msgs(), tmp_path / "a.json", command=fake("blank_result")).text.strip() == ""
+    assert (tmp_path / "a.json").exists()
+
+
+@pytest.mark.parametrize("mode", ["no_model_usage", "no_usage"])
+def test_an_answer_with_an_odd_envelope_is_kept_for_a_person_to_look_at(tmp_path, fake, mode):
+    with pytest.raises(UnexpectedReply) as e:
+        ask("m", "S", msgs(), tmp_path / "call1.json", command=fake(mode))
+    assert not isinstance(e.value, TransportError)       # so it is never retried by itself
+    assert not (tmp_path / "call1.json").exists()
+    assert json.loads((tmp_path / "call1.unexpected.json").read_text("utf-8"))["result"] == "my answer"
+
+
+def test_attempt_log_survives_a_line_cut_inside_a_character(tmp_path, fake):
+    (tmp_path / "attempts.jsonl").write_bytes('{"reason": "caf\u00e9'.encode()[:-1])
+    ask("m", "S", msgs(), tmp_path / "a.json", command=fake("echo"))
+    assert json.loads((tmp_path / "attempts.jsonl").read_bytes().split(b"\n")[-2])["outcome"] == "ok"

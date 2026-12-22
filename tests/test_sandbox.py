@@ -260,6 +260,21 @@ def test_container_killed_after_starting_is_not_a_start_failure(image, tmp_path,
 
 
 @pytest.mark.slow
+def test_started_container_that_stalls_is_not_a_start_failure(image, tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "BACKSTOP_S", -57)     # give up on the host side after 3 s
+    with pytest.raises(sandbox.ContainerDied, match="stalled"):
+        run_program("import time; time.sleep(50)", 1, tmp_path, image=image, limit_s=60)
+
+
+def test_a_container_we_cannot_ask_about_counts_as_started(monkeypatch):
+    def hang(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+    monkeypatch.setattr(sandbox.subprocess, "run", hang)
+    assert sandbox._may_have_started("x") is True
+    sandbox._remove("x")                                 # a hanging Docker does not block the worker
+
+
+@pytest.mark.slow
 def test_container_that_never_starts_is_a_start_failure(tmp_path):
     with pytest.raises(SandboxError) as e:
         run_program("pass", 1, tmp_path, image="voidh-no-such-image:0")

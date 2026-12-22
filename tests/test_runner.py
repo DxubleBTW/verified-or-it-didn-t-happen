@@ -481,15 +481,53 @@ def test_container_that_dies_after_starting_is_a_program_result(tmp_path):
     assert (tdir(tmp_path) / "call3.json").exists()
 
 
-def test_a_program_that_always_stalls_cannot_block_the_run_for_ever(tmp_path):
+def test_a_container_that_dies_because_docker_stopped_is_a_host_failure(tmp_path):
+    fake, up = Fake(), [True]
+    real = fake.run_program
+    def run_program(source, seed, out_dir):
+        up[0] = False
+        raise ContainerDied("no frame")
+    def preflight():
+        if not up[0]:
+            raise SandboxError("Docker is not reachable")
+    fake.run_program = run_program
+    assert go(tmp_path, fake, make_trials(1), preflight=preflight) == runner.EXIT_SANDBOX
+    assert not (tdir(tmp_path) / "run1.json").exists()
+    fake.run_program, up[0] = real, True
+    assert go(tmp_path, fake, make_trials(1), preflight=preflight) == 0
+    lost = [json.loads(x) for x in (tmp_path / "pilot/repeated_runs.jsonl").read_text().splitlines()]
+    assert [(x["trial"], x["step"]) for x in lost] == [("t01", "run1")]
+
+
+def test_a_finished_run_leaves_no_repeat_note(tmp_path):
+    assert go(tmp_path, Fake(), make_trials(1)) == 0
+    assert not (tmp_path / "pilot/repeated_runs.jsonl").exists() and not list(tmp_path.rglob("run?.started"))
+
+
+def test_time_of_a_dead_container_is_kept(tmp_path):
     fake = Fake()
     def run_program(source, seed, out_dir):
-        fake.runs.append(source)
-        raise SandboxError("stalled")
+        time.sleep(0.05)
+        raise ContainerDied("no frame")
     fake.run_program = run_program
-    codes = [go(tmp_path, fake, make_trials(1)) for _ in range(6)]
-    assert codes[0] == runner.EXIT_SANDBOX and codes[-1] == 0
-    assert (tdir(tmp_path) / "call3.json").exists()
+    go(tmp_path, fake, make_trials(1))
+    assert json.loads((tdir(tmp_path) / "run1.json").read_text("utf-8"))["seconds"] >= 0.04
+
+
+def test_an_unexplained_reply_blocks_the_run_until_a_person_decides(tmp_path):
+    d = tdir(tmp_path)
+    d.mkdir(parents=True)
+    (d / "call1.unexpected.json").write_text("{}")
+    fake = Fake()
+    with pytest.raises(runner.Refused, match="unexpected"):
+        go(tmp_path, fake, make_trials(1))
+    assert fake.asks == []
+
+
+def test_log_cut_inside_a_character_does_not_stop_a_resume(tmp_path):
+    (tmp_path / "pilot").mkdir(parents=True)
+    (tmp_path / "pilot/failures.jsonl").write_bytes('{"trial": "t01", "step": "call1", "kind": "x", "reason": "\u00e9'.encode()[:-1])
+    assert go(tmp_path, Fake(), make_trials(1)) == 0
 
 
 def test_docker_being_down_never_uses_up_a_program(tmp_path):

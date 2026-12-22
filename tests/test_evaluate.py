@@ -129,3 +129,11 @@ def test_faults_are_not_cached(tmp_path):
 
 def test_scores_keep_forty_digits():
     assert _decimal(Fraction(1, 3)) == "0." + "3" * 40
+
+
+def test_cost_includes_failed_attempts(tmp_path):
+    root = make(tmp_path, REPORT)
+    (root / TRIAL.id / "attempts.jsonl").write_text(
+        '{"outcome": "ok", "seconds": 5}\n{"outcome": "transport_error", "seconds": 7.5}\n{"outcome": "usage_limit", "seconds": 1}\n')
+    c = run(root)["cost"]
+    assert (c["failed_calls"], c["failed_call_seconds"]) == (2, 8.5)

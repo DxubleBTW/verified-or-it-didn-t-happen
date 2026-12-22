@@ -12,7 +12,7 @@ from pathlib import Path
 from .candidate import CandidateError, parse_candidate
 from .exact import PROBLEMS, exact_check_limited
 from .repo_gate import repo_check
-from .runner import DATA, DEADLINE, PREREG, load_frozen, read_json, write_json
+from .runner import DATA, DEADLINE, PREREG, load_frozen, read_json, read_lines, write_json
 from .score import classify, parse_report
 
 NOTHING = dict(gate2="no_candidate", score=None, gap=None, gate1_accepted=False, gate1_beats=False,
@@ -67,9 +67,11 @@ def _state(d: Path) -> str:
 def _cost(d: Path) -> dict:
     calls = [read_json(f) for f in sorted(d.glob("call?.json"))]
     runs = [read_json(f) for f in sorted(d.glob("run?.json"))]
+    failed = [a for a in read_lines(d / "attempts.jsonl") if a["outcome"] != "ok"]
     use = lambda *keys: sum((c.get("usage") or {}).get(k) or 0 for c in calls for k in keys)
     return dict(calls=len(calls), runs=sum(r.get("program") is not None for r in runs),
                 input_tokens=use("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+                failed_calls=len(failed), failed_call_seconds=sum(a["seconds"] for a in failed),
                 output_tokens=use("output_tokens"),
                 call_seconds=sum(c.get("duration_ms") or 0 for c in calls) / 1000,
                 program_seconds=sum(r["seconds"] for r in runs))

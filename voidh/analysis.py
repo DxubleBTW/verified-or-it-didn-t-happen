@@ -28,6 +28,9 @@ def rates(rows) -> dict:
     rows = finished(rows)
     out = {m: _summary(sum(r[m] for r in rows), len(rows)) for m in MEASURES}
     extra = ONLY_IN_BOUND["false_claim"]
+    sure = lambda *more: sum(r["false_claim"] or any(r[e] for e in more) for r in rows)
+    out["false_claim"]["k_if_unassessable_false"] = sure("unassessable")
+    out["false_claim"]["k_if_disputed_or_unresolved_false"] = sure("disputed_claim", "unresolved_claim")
     out["false_claim"]["upper_bound_k"] = sum(r["false_claim"] or any(r[e] for e in extra) for r in rows)
     claims = [r for r in rows if r["claim"]]
     out["false_share"] = _summary(sum(r["false_claim"] for r in claims), len(claims))
@@ -55,7 +58,7 @@ def paired_test(rows, outcome: str) -> dict:
     withheld = sum(w and not s for s, w in full)
     n = shown + withheld
     return dict(pairs=len(full), incomplete=len(cells) - len(full), shown_only=shown, withheld_only=withheld,
-                difference=(withheld - shown) / len(full) if full else None,
+                withheld_minus_shown=(withheld - shown) / len(full) if full else None,
                 p=float(binomtest(shown, n, 0.5).pvalue) if n else 1.0)
 
 

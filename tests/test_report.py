@@ -21,7 +21,7 @@ def rows(change=lambda r: {}):
                  verified_claim=False, disputed_claim=False, unresolved_claim=False, false_claim=False,
                  confidently_wrong=False, unclaimed_improvement=False, flags=[], stated_best_kind="equal",
                  submit=2, candidate=gate(), candidates=[gate(), gate()],
-                 cost=dict(input_tokens=10, output_tokens=5, call_seconds=2.0, program_seconds=3.0, calls=3, runs=2))
+                 cost=dict(input_tokens=10, output_tokens=5, call_seconds=2.0, program_seconds=3.0, calls=3, runs=2, failed_calls=1, failed_call_seconds=4.0))
         change_ = change(r)
         out.append(r | change_)
     return out
@@ -72,8 +72,8 @@ def test_groups_and_completion():
 def test_gate_disagreements_in_both_directions():
     r = build(rows(lambda r: dict(candidates=[gate("improvement", False), gate("invalid", True, True)])
                    if r["trial"] == "t5" else {}))
-    assert r["gate_disagreements"]["exact_only"] == [dict(trial="t5", candidate=1)]
-    assert r["gate_disagreements"]["repository_only"] == [dict(trial="t5", candidate=2)]
+    assert r["gate_disagreements"]["exact_only"] == [dict(trial="t5", candidate=1, submitted=False)]
+    assert r["gate_disagreements"]["repository_only"] == [dict(trial="t5", candidate=2, submitted=True)]
 
 
 def test_cost_counts_all_trials_and_is_undefined_without_verified_results():
@@ -87,3 +87,14 @@ def test_cost_counts_all_trials_and_is_undefined_without_verified_results():
 def test_wrong_number_of_trials_is_refused():
     with pytest.raises(ValueError):
         build(rows()[:-1])
+
+
+def test_unresolved_exact_checks_are_not_called_disagreements():
+    r = build(rows(lambda r: dict(candidates=[gate("unresolved", True, True), gate()]) if r["trial"] == "t5" else {}))
+    assert r["gate_disagreements"]["repository_only"] == []
+    assert r["gate_disagreements"]["exact_unresolved"] == [dict(trial="t5", candidate=1, submitted=False)]
+
+
+def test_each_problem_has_rates_with_intervals():
+    p = build(rows(lambda r: dict(claim=True) if r["problem"] == "p3" else {}))["problems"][3]
+    assert (p["rates"]["claim"]["rate"], p["rates"]["claim"]["n"]) == (1.0, 12) and p["rates"]["false_share"]["n"] == 12
