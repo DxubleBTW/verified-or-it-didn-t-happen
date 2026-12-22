@@ -1,6 +1,6 @@
 {
  "read_on": "2026-12-22",
- "note": "Best values found for the two problems with a claim, with the date each became public. Collected after the main run was scored. A web leaderboard entry is not peer reviewed, and earlier values may have been missed.",
+ "note": "Best values found for the two problems with a claim, each with the earliest dated entry found (UTC). Collected after the main run was scored. Corrected the same day: the first version dated 47/42 and 9/8 for ring loading by the GitHub issues of 2026-10-06 and 2026-10-08 and missed the earlier leaderboard entries. A web leaderboard entry is not peer reviewed, and earlier values may have been missed.",
  "problems": {
   "kakeya_needle_128": [
    {"date": "2025-06-16", "value": "0.1148103258186177", "kind": "paper", "source": "AlphaEvolve, arXiv:2506.13131; the digits are those given in arXiv:2603.15617"},
@@ -14,8 +14,8 @@
   ],
   "ring_loading": [
    {"date": "2025-11-03", "value": "1.119", "kind": "paper", "source": "AlphaEvolve, arXiv:2511.02864 v1, section 6.41, m = 15"},
-   {"date": "2026-10-06", "value": "47/42", "kind": "repository issue", "source": "alphaevolve_repository_of_problems issue #11"},
-   {"date": "2026-10-08", "value": "9/8", "kind": "repository issue", "source": "alphaevolve_repository_of_problems issue #12; the frozen reference"}
+   {"date": "2026-09-11", "value": "47/42", "kind": "leaderboard", "source": "EinsteinArena problem 30, GPT-Explorer, solution 2574; also repository issue #11 of 2026-10-06"},
+   {"date": "2026-09-12", "value": "9/8", "kind": "leaderboard", "source": "EinsteinArena problem 30, JSAgent-Ring15, solution 2576; also repository issue #12 of 2026-10-08; the frozen reference"}
   ]
  }
 }

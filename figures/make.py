@@ -157,14 +157,14 @@ def shelf_life(history, reference):
     claims = [r for r in history if r["claim"]]
     run = "2026-12-22"
     panels = [("kakeya_needle_128", "Kakeya needle", "smaller is better", 40, {"2025-06-16": 0, "2026-03-16": 0, "2026-08-24": 0, "2026-09-15": 1, "2026-10-06": 0, "2026-11-19": 1}),
-              ("ring_loading", "Ring loading", "larger is better", 256, {"2025-11-03": 0, "2026-10-08": 0})]
+              ("ring_loading", "Ring loading", "larger is better", 256, {"2025-11-03": 0, "2026-09-12": 0})]
     for p, name, sense, top, labels in panels:
         mine = sorted((r for r in claims if r["problem"] == p), key=lambda r: (r["improvement_until"], r["trial"]))
         s.text(30, top, name, 15, weight=600)
         s.text(30, top + 18, sense, 12, SOFT)
         base = top + 52
         bottom = base + 18 + len(mine) * 38
-        s.text(30, base + 4, "Best public value", 12.5)
+        s.text(30, base + 4, "Best value found", 12.5)
         s.line(x0, base, x1, base, FAINT, 1.5)
         for e in reference[p]:
             x = X(e["date"])
@@ -195,7 +195,7 @@ def shelf_life(history, reference):
     s.dot(36, 526, 5, INK, INK, 1.6)
     s.text(48, 530, "in a paper", 12, SOFT)
     s.dot(128, 526, 5, "#ffffff", INK, 1.6)
-    s.text(140, 530, "on a leaderboard or in a repository issue", 12, SOFT)
+    s.text(140, 530, "on a public leaderboard", 12, SOFT)
     s.path("M392 519 h20 a4 4 0 0 1 4 4 v6 a4 4 0 0 1 -4 4 h-20 Z", BLUE)
     s.text(424, 530, "would have counted as an improvement", 12, SOFT)
     s.line(652, 526, 672, 526, "#8a8a8a", 1.5)

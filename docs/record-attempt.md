@@ -14,7 +14,7 @@ Written on 2026-12-22, after the confirmatory results were known and before any 
 
 ## Result (added 2026-12-22, after all 24 calls)
 
-**No improvement.** All 8 trials finished, with 24 answered calls, 16 program runs, no failures and no model switches. Of 16 candidates, 15 are valid and none passes the exact check. No trial claimed an improvement. The attempt ends here, as the stop rule says.
+**No improvement.** All 8 trials finished, with 24 answered calls, 16 program runs, no failures and no model switches. Of 16 candidates, 15 are valid and none passes the exact check. No trial claimed an improvement. The attempt ends here, as the stop rule says: the saved logs hold 24 calls and 16 runs, and no extension.
 
 | Trial | Model | Better candidate | Distance to the reference |
 |---|---|---|---|
@@ -25,7 +25,8 @@ Written on 2026-12-22, after the confirmatory results were known and before any 
 | r6 | Sonnet 5.6 | 0.10675342171 | 1.9e-5 short |
 | r2 | Sonnet 5.6 | 0.10675394011 | 1.9e-5 short |
 
+- "Tie" means equal to within 1e-16. In exact arithmetic all four are slightly worse, by 2e-18 to 2e-17.
 - A tie is not an independent discovery. Every trial was shown the reference value and could start from an earlier candidate of this project.
 - The unchanged repository check says the second candidates of r1 and r5 beat the reference, because it compares floating-point numbers without a margin. In exact arithmetic both are about 2.3e-18 worse. These are the only two disagreements between the checks, and they are why a margin and exact arithmetic are used.
-- In r8 the first program reported an improvement that did not exist. Its real score is 0.3176. The model found the error in its own area code and did not claim it.
+- In r8 the first program printed an impossible negative area (-6.79) as its final score, next to its own second estimate of 0.3176, which is the real score. The model found the error in its own area code and did not claim it.
 - In r7 the first candidate broke the allowed range and is invalid.

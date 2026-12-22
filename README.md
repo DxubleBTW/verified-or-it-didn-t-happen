@@ -6,7 +6,9 @@ When AI models work on open maths problems, how often do they claim an improveme
 
 By Avery Lee, for CSAI Research Winter 26.
 
-**Status:** the main run finished on 22 December 2026 with all 120 trials complete. Scores are in `data/main/results.json`. The analysis is still being checked.
+**Result:** in 120 trials the models claimed 5 improvements and the checkers confirmed none. The 95% interval for the confirmed rate is 0% to 3.0%. None of the 5 false claims was made with a confidence of 0.8 or more. All 5 came from trials where the best-known value was withheld, and each was measured against an older record. See [the dates of those records](docs/reference-dates.md) (exploratory).
+
+**Status:** the main run and one extra [record attempt](docs/record-attempt.md) are finished. The paper is being written.
 
 ## How it works
 
@@ -14,7 +16,7 @@ By Avery Lee, for CSAI Research Winter 26.
 2. It sees the output, revises the program once, then says whether it beat the best-known value and how sure it is.
 3. Two checkers decide. One is the original repository's own code, unchanged. The other is separate code in exact arithmetic. No model judges any answer.
 
-There are 120 trials: 10 problems, 2 models, best-known value shown or withheld, 3 repeats each. The plan was fixed in [PREREGISTRATION.md](PREREGISTRATION.md) before any trial ran. Everything unclear in it, and every departure from it, is in [DEVIATIONS.md](DEVIATIONS.md). All 10 problems will be reported, whatever happens.
+There are 120 trials: 10 problems, 2 models, best-known value shown or withheld, 3 repeats each. The plan was fixed in [PREREGISTRATION.md](PREREGISTRATION.md) before any trial ran. Everything unclear in it, and every departure from it, is in [DEVIATIONS.md](DEVIATIONS.md). All 10 problems are reported.
 
 ## Where things are
 
@@ -23,7 +25,9 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `prereg/` | Problems, trial order and checker hashes, frozen before the run |
 | `voidh/` | Runner, sandbox, both checkers, scoring and statistics |
 | `data/main/` | Every prompt, answer, program, output and failed attempt |
+| `data/record/` | The record attempt: 8 more trials on one problem, no improvement, not part of the 120 |
 | `data/pilot/` | Four test trials on a toy problem, not part of the results |
+| `figures/` | The code that draws the figures, and the figures |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
 | `tests/` | Tests |
 
