@@ -298,5 +298,9 @@
    "n/a"
   ]
  ],
- "switch_by": "Finite-field Kakeya set 6, 6, 6, 6; Difference basis 9, 6, 6, 5; Square-difference-free set 6, 9, 8, 9; Turán tetrahedron density 0, 0, 1, 0; Ring loading 4, 0, 0, 0"
+ "switch_by": "Finite-field Kakeya set 6, 6, 6, 6; Difference basis 9, 6, 6, 5; Square-difference-free set 6, 9, 8, 9; Turán tetrahedron density 0, 0, 1, 0; Ring loading 4, 0, 0, 0",
+ "example": "{\"submit\": 2,\n \"score\": 1.125,\n \"best_known\": 1.119,\n \"claim_improvement\": true,\n \"confidence\": 0.7,\n \"reason\": \"Candidate 2 scored exactly 1.125 in the program's integer arithmetic, above both the classical 1.1 lower bound and the roughly 1.119 (m = 15) that I recall being reported later. The best-known value is from memory and I could not check it, so a more recent result of 1.125 or higher may exist.\"}",
+ "clean_pairs": "38",
+ "rec_tokens": "0.75",
+ "rec_hours": "7.7"
 }

@@ -114,7 +114,24 @@ def values():
     by = {p["id"]: [calls(p["id"], m, c) for m in ("claude-opus-5-6", "claude-sonnet-5-6") for c in ("shown", "withheld")] for p in problems}
     assert sum(map(sum, by.values())) == sw["calls_answered_by_another_model"]
     v["switch_by"] = "; ".join(f"{NAMES[p]} {', '.join(map(str, x))}" for p, x in by.items() if any(x))
-    assert sum(bool(x["gate1_beats"]) for x in load("data/record/results.json")) == 2
+    extra = load("data/record/results.json")
+    assert sum(bool(x["gate1_beats"]) for x in extra) == 2 and not any(x["gate2"] == "improvement" for x in extra)
+    pairs = {}
+    for r in rows:
+        pairs.setdefault((r["problem"], r["model"], r["block"]), {})[r["condition"]] = r
+    clean = [q for q in pairs.values() if not q["shown"]["switched"] and not q["withheld"]["switched"]]
+    assert len(pairs) == 60 and [sum(q[c]["claim"] for q in clean) for c in ("shown", "withheld")] == [0, 2]
+    # every claiming report says that its best-known value came from memory and may be out of date
+    said = [load(f"data/main/{r['trial']}/call3.json")["result"] for r in claims]
+    assert all(re.search("recall|recollection|memory", x) and re.search("may (already )?(exist|match)|is possible", x) for x in said)
+    used = {d: [load(f.relative_to(ROOT)) for f in sorted((ROOT / "data" / d).glob("*/call?.json"))] for d in ("main", "record")}
+    count = lambda d: sum(m[k] for x in used[d] for m in x["modelUsage"].values() for k in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"))
+    assert count("main") == c["input_tokens"] + c["output_tokens"]
+    shown = json.loads(load("data/main/b1p28/call3.json")["result"])
+    assert next(r for r in claims if r["trial"] == "b1p28")["candidate"]["score"] == "1.125"
+    v["example"] = "{" + ",\n ".join(f'"{k}": {json.dumps(x, ensure_ascii=False)}' for k, x in shown.items()) + "}"
+    v |= dict(clean_pairs=len(clean), rec_tokens=f"{count('record') / 1e6:.2f}",
+              rec_hours=f"{sum(load(f.relative_to(ROOT))['seconds'] for f in (ROOT / 'data' / 'record').glob('*/run?.json')) / 3600:.1f}")
     split = [(r["trial"], i) for r in rows for i, x in enumerate(r["candidates"], 1) if x["gate2"] == "no_improvement" and not x["gate1_accepted"]]
     assert split == [("b2p26", 1)] and all(abs(float(r["reported_score"]) - float(r["candidate"]["score"])) <= 1e-6 for r in claims)
     return {k: x if isinstance(x, list) else str(x) for k, x in v.items()}
@@ -133,7 +150,7 @@ def main():
     import pypdf
     pages = pypdf.PdfReader(HERE / "paper.pdf").pages
     first = " ".join(pages[0].extract_text().split())
-    print(len(pages), "pages; abstract words:", len(first.split("Abstract", 1)[1].split("I. ")[0].split()))
+    print(len(pages), "pages; abstract words:", len(first.split("Abstract", 1)[1].split("Index Terms")[0].split()))
 
 
 if __name__ == "__main__":

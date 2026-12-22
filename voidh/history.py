@@ -19,7 +19,7 @@ def overtaken(score, direction, margin, history):
     sign = 1 if direction == "max" else -1
     last = None
     for entry in history:
-        if sign * (Fraction(score) - Fraction(entry["value"])) <= Fraction(margin):
+        if sign * (Fraction(score) - Fraction(entry["value"])) < Fraction(margin):
             return last, entry
         last = entry
     return last, None

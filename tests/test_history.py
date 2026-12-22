@@ -27,6 +27,7 @@ def test_equal_or_within_the_margin_is_not_an_improvement():
     assert overtaken("0.4", "min", "1e-9", H)[1]["date"] == "2026-01-01"
     assert overtaken("0.3999999999", "min", "1e-9", H)[1]["date"] == "2026-01-01"
     assert overtaken("0.399999998", "min", "1e-9", H)[1]["date"] == "2026-02-01"
+    assert overtaken("0.399999999", "min", "1e-9", H)[1]["date"] == "2026-02-01"  # exactly the margin counts, as in voidh.exact
 
 
 def test_larger_is_better_and_fractions_are_exact():

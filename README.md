@@ -2,13 +2,34 @@
 
 # Verified or It Didn't Happen
 
-When AI models work on open maths problems, how often do they claim an improvement that an exact checker confirms, and how often are they confidently wrong?
+When AI models work on open math problems, how often do they claim an improvement that an exact checker confirms, and how often are they confidently wrong?
 
 By Avery Lee, for CSAI Research Winter 26.
 
-**Result:** in 120 trials the models claimed 5 improvements and the checkers confirmed none. The 95% interval for the confirmed rate is 0% to 3.0%. None of the 5 false claims was made with a confidence of 0.8 or more. All 5 came from trials where the best-known value was withheld, and each report named an older record. See [the dates of those records](docs/reference-dates.md) (exploratory).
+[![The cover slide: four mathematical objects drawn from real answers, with a stamp that reads "Verified?"](slides/cover.png)](slides/slides.pdf)
 
-**Status:** the main run and one extra [record attempt](docs/record-attempt.md) are finished. The [paper](paper/paper.pdf) and [slides](slides/slides.pptx) are nearly final.
+| | |
+|---|---|
+| **Paper** | [paper.pdf](paper/paper.pdf) (8 pages) |
+| **Slides** | [slides.pdf](slides/slides.pdf), or [slides.pptx](slides/slides.pptx) with speaker notes |
+| **Video** | Coming soon |
+
+## What I found
+
+**120 attempts, 5 claims, 0 confirmed.** The 95% interval for the confirmed rate is 0% to 3.0%. None of the 5 false claims came with a stated probability of 0.8 or more.
+
+![120 trials, 5 claims, 0 confirmed](figures/out/funnel.png)
+
+- **Right scores, old records.** All 5 claims gave their own score correctly and beat the older record that the report named. None beat the current one. All 5 also said that their record came from memory. This part was analyzed after the results were known: see [the dates of those records](docs/reference-dates.md).
+- **Rounding.** In a separate [record attempt](docs/record-attempt.md), two answers looked better than the record in ordinary computer arithmetic. Exact arithmetic showed that both were slightly worse.
+
+So a report of a new record should say which record it beats, when that record was looked up, how the score was checked, and how many attempts there were.
+
+## The ten problems
+
+Each picture is drawn from an answer that a model submitted in this study: for each problem, the one closest to the best-known value.
+
+![The ten problems](figures/out/objects.png)
 
 ## How it works
 
@@ -30,7 +51,7 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `figures/` | The code that draws the figures, and the figures |
 | `paper/` | The paper, its source and the code that fills in its numbers |
 | `slides/` | The slide deck and the code that builds it from the results |
-| `video/` | A draft walkthrough video, its script and captions, and the code that builds it |
+| `video/` | The walkthrough script, a draft video with a computer voice, and the code that builds it |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
 | `tests/` | Tests |
 
@@ -43,18 +64,32 @@ uv sync
 uv run pytest
 uv run python -m voidh.evaluate
 uv run python -m voidh.report
+uv run python -m voidh.history
+uv run python -m voidh.explore score
 ```
+
+The last two compare the claims with the dated records and check the record attempt again.
 
 `voidh.evaluate` keeps verdicts that are already saved. To work out all 120 again from the raw answers (about two minutes), delete every `gates.json` in `data/main/` first. Git should then show no changes.
 
-Tests that need Docker run with `uv run pytest -m slow`.
+Tests that need Docker run with `uv run pytest -m slow`. The saved programs in `data/` were written by models, so run them only in isolation.
 
-## Sources and licences
+The figures, paper and slides are built from the same saved results. The figures need Chrome or Edge, and the slides need Node with `pptxgenjs`:
+
+```
+uv run python figures/make.py
+uv run python figures/objects.py
+uv run --with typst --with pypdf python paper/build.py
+uv run --with segno python slides/art.py
+node slides/build.js
+```
+
+## Sources and licenses
 
 The code and data made for this study are under the [Apache License 2.0](LICENSE). Copyright 2026 Avery Lee.
 
 The problems, best-known values and checking code come from the [AlphaEvolve repository of problems](https://github.com/google-deepmind/alphaevolve_repository_of_problems) by Google DeepMind (software Apache-2.0, other materials CC-BY 4.0), described in Georgiev, Gómez-Serrano, Tao and Wagner, "Mathematical exploration and discovery at scale", [arXiv:2511.02864](https://arxiv.org/abs/2511.02864). See [NOTICE.md](third_party/alphaevolve/NOTICE.md) for the exact files and version.
 
-The files in `tests/fixtures/records/` are known records used to test the checkers. Each names its source. Three come from the public [EinsteinArena](https://einsteinarena.com) leaderboard, which states no licence; credit for them belongs to their submitters.
+The files in `tests/fixtures/records/` are known records used to test the checkers. Each names its source. Three come from the public [EinsteinArena](https://einsteinarena.com) leaderboard, which states no license; credit for them belongs to their submitters.
 
 AI tools were used to write code and run this study, and AI models are its subject. The paper's methods section gives the details.
