@@ -42,7 +42,7 @@ must(rows.length === 120 && claims.length === 5 && claims.every((r) => r.conditi
 
 { // 1
   const s = slide("Question", "Verified or It Didn’t Happen", "This is Verified or It Didn't Happen. I tested how often two language models claim a new record on open math problems, and how often an exact check agrees.", "Dark");
-  s.addText([{ text: "Claimed and confirmed records by two language models on ten open math problems", options: { breakLine: true } }, { text: "Avery Lee" }], { placeholder: "sub" });
+  s.addText([{ text: "Claimed and confirmed records in 120 language model trials on ten open math problems", options: { breakLine: true } }, { text: "Avery Lee" }], { placeholder: "sub" });
   for (let i = 0; i < 120; i++) { const c = Math.floor(i / 5), r = i % 5; dot(s, L + 0.15 + c * 0.51, 4.05 + r * 0.51, 0.3, c === 23 ? BLUE : SOFT); }
 }
 { // 2
@@ -138,7 +138,7 @@ must(rows.length === 120 && claims.length === 5 && claims.every((r) => r.conditi
     const x = L + (i % 2) * 6.1, y = 1.7 + Math.floor(i / 2) * 2.45; box(s, x, y, 5.8, 2.15, C.background2); text(s, a, x + 0.3, y + 0.2, 2.35, 1.75, { fontSize: 44, bold: true }); text(s, b, x + 2.7, y + 0.35, 2.85, 0.6, { fontSize: 18, bold: true }); text(s, c, x + 2.7, y + 0.98, 2.85, 0.9, { color: SOFT, valign: "top" }); });
 }
 { // 10
-  const s = slide("Meaning", "Before believing a record", "So before you believe a claimed record, ask four things. Which record is it compared with? When was that record last checked? Did an exact check confirm it, with a margin? And how many attempts were there in total? All prompts, answers, programs and checks from this study are saved, so every number can be recomputed. Thank you.", "Dark");
+  const s = slide("Meaning", "Before believing a record", "So before you believe a claimed record, ask four things. Which record is it compared with? When was that record last checked? Did an exact check confirm it, with a margin? And how many attempts were there in total? The prompts, answers, programs and checks from this study are saved, so the rates can be recomputed. Thank you.", "Dark");
   s.addText("Four questions for the next claim", { placeholder: "sub" });
   [["Which record?", "name and source"], ["As of when?", "date of the last look"], ["Checked how?", "exact, with a margin"], ["Out of how many?", "every attempt counted"]].forEach(([a, b], i) => { const x = L + i * 3.05;
     s.addText(String(i + 1), { shape: pres.ShapeType.ellipse, x, y: 3.55, w: 0.6, h: 0.6, margin: 0, align: "center", valign: "middle", fontSize: 18, bold: true, color: INK, fill: { color: PAPER }, objectName: `Number ${i + 1}` }); text(s, a, x, 4.45, 2.85, 0.45, { fontSize: 20, bold: true, color: PAPER }); text(s, b, x, 4.95, 2.85, 0.4, { color: GREY }); });

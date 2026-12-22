@@ -110,6 +110,12 @@ def values():
               unsub_ok=res["not_submitted"]["no_improvement"], **{f"sb_{k}": sb["withheld"][k] for k in ("equal", "missing", "easier", "harder")},
               brier_opus=f"{res['brier']['claude-opus-5-6']['score']:.3f}", brier_sonnet=f"{res['brier']['claude-sonnet-5-6']['score']:.3f}",
               problems=problems_table(rows, problems), problems_total=["All", "", "", *tallies(rows), "", "", str(sw["trials"])], rates=rates_table(res))
+    calls = lambda p, m, c: sum(a != m for r in rows if (r["problem"], r["model"], r["condition"]) == (p, m, c) for a in r["answered_by"])
+    by = {p["id"]: [calls(p["id"], m, c) for m in ("claude-opus-5-6", "claude-sonnet-5-6") for c in ("shown", "withheld")] for p in problems}
+    assert sum(map(sum, by.values())) == sw["calls_answered_by_another_model"]
+    v["switch_by"] = "; ".join(f"{NAMES[p]} {', '.join(map(str, x))}" for p, x in by.items() if any(x))
+    split = [(r["trial"], i) for r in rows for i, x in enumerate(r["candidates"], 1) if x["gate2"] == "no_improvement" and not x["gate1_accepted"]]
+    assert split == [("b2p26", 1)] and all(abs(float(r["reported_score"]) - float(r["candidate"]["score"])) <= 1e-6 for r in claims)
     return {k: x if isinstance(x, list) else str(x) for k, x in v.items()}
 
 

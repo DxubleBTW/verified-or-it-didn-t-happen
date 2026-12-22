@@ -191,9 +191,9 @@ Did an exact check confirm it, with a margin?
 And how many attempts were there in total?
 
 49
-00:04:15,656 --> 00:04:23,695
-All prompts, answers, programs and checks from this study are saved, so every number can be recomputed.
+00:04:15,656 --> 00:04:23,369
+The prompts, answers, programs and checks from this study are saved, so the rates can be recomputed.
 
 50
-00:04:23,745 --> 00:04:25,464
+00:04:23,419 --> 00:04:25,139
 Thank you.

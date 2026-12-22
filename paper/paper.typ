@@ -2,7 +2,7 @@
 #let sci(s) = { let p = str(s).split("e"); if str(s).match(regex("^[0-9.]+e-?[0-9]+$")) != none { $#p.at(0) times 10^#p.at(1).replace("-", "−")$ } else { str(s) } }
 #let wide(body) = place(top + center, scope: "parent", float: true, clearance: 14pt, body)
 
-#set document(title: "Verified or It Didn't Happen: Claimed and Confirmed Improvements by Two Language Models on Ten Open Mathematics Problems", author: "Avery Lee")
+#set document(title: "Verified or It Didn't Happen: Claimed and Confirmed Improvements in 120 Language Model Trials on Ten Open Mathematics Problems", author: "Avery Lee")
 #set page(paper: "us-letter", margin: (x: 0.65in, top: 0.75in, bottom: 0.9in), columns: 2, numbering: "1", footer-descent: 40%)
 #set columns(gutter: 0.25in)
 #set text(font: ("Times New Roman", "Liberation Serif"), size: 10pt, lang: "en")
@@ -20,7 +20,7 @@
 #show table: set par(justify: false)
 
 #place(top + center, scope: "parent", float: true, clearance: 18pt)[
-  #text(size: 20pt)[#par(justify: false, leading: 0.45em)[Verified or It Didn't Happen: Claimed and Confirmed Improvements by Two Language Models on Ten Open Mathematics Problems]]
+  #text(size: 20pt)[#par(justify: false, leading: 0.45em)[Verified or It Didn't Happen: Claimed and Confirmed Improvements in 120 Language Model Trials on Ten Open Mathematics Problems]]
   #v(4pt, weak: false)
   #text(size: 11pt)[Avery Lee]
 ]
@@ -28,7 +28,7 @@
 #[
 #set text(size: 9pt, weight: "bold")
 #set par(first-line-indent: 0em)
-_Abstract_—Language models are now credited with improving records on open mathematics problems, but such reports usually describe the successes. We measured how often a model claims an improvement and how often exact checking confirms it. The problems, trial order, definitions and analysis were fixed before any search. We requested #d.per_model trials each from Claude Opus 5.6 and Claude Sonnet 5.6 on ten problems from a public repository; the service passed #d.switch_calls of #d.calls calls to older versions. In half of the #d.n trials the prompt gave the best-known value. A claim counted as confirmed only if the repository's own code and a separate exact checker both agreed. The models claimed #d.claims improvements (#d.claim_rate, 95% interval #d.claim_ci). None was confirmed (95% interval #d.ver_ci). No false claim had a stated probability of 0.8 or more. All five claims came from trials in which the best-known value was withheld, but the difference between conditions was not significant (corrected p = #d.p_holm). In an exploratory analysis, each claiming report named an earlier published bound that had since been improved. All five submitted scores beat the best earlier values that we could date to the start of September 2026. In #d.exact trials the submitted score equalled the frozen reference exactly, and in #d.near more it was within $10^(-9)$. On these problems, whether a claim was correct depended on which record it was compared with, and on the date.
+_Abstract_—Language models are now credited with improving records on open mathematics problems, but such reports usually describe the successes. We measured how often a model claims an improvement and how often exact checking confirms it. The problems, trial order, definitions and analysis were fixed before any search. We requested #d.per_model trials each from Claude Opus 5.6 and Claude Sonnet 5.6 on ten problems from a public repository; the service passed #d.switch_calls of #d.calls calls to older versions. In half of the #d.n trials the prompt gave the best-known value. A claim counted as confirmed only if the repository's own code and a separate exact checker both agreed. The models claimed #d.claims improvements (#d.claim_rate, 95% interval #d.claim_ci). None was confirmed (95% interval #d.ver_ci). No false claim had a stated probability of 0.8 or more. All five claims came from Opus 5.6 in trials that withheld the best-known value, but the difference between conditions was not significant (corrected p = #d.p_holm). In an exploratory analysis, each claiming report named an earlier published bound that had since been improved. All five submitted scores beat the best earlier values that we could date to the start of September 2026. In #d.exact trials the submitted score equalled the frozen reference exactly, and in #d.near more it was within $10^(-9)$. Whether the five scores beat the record depended on the date of the record used.
 ]
 
 = Introduction
@@ -36,7 +36,7 @@ Systems built on language models have produced better constructions for open pro
 
 This paper measures that number in a small, fixed setting. We ask how often a model that attacks an open problem claims an improvement that exact checking confirms, and how often it makes a false claim with a stated probability of at least 0.8. The problems suit the question because an answer is a finite object, such as a list of points, whose score a short program can compute. No expert opinion is needed, and no model judges another.
 
-The paper gives claim and confirmation rates over #d.n trials whose problems, order, definitions and statistics were fixed in advance, with every trial reported. It then compares the five false claims with the dated history of the records involved. The full archive of prompts, answers, programs, outputs and seeds supports both parts.
+The paper gives claim and confirmation rates over #d.n trials whose problems, order, definitions and statistics were fixed in advance, with every trial reported. It then compares the five false claims with the dated history of the records involved. The saved prompts, answers, programs and candidates support both parts.
 
 = Related Work
 AlphaEvolve [1] searches over programs with a language model, and a later study applied it to 67 problems [2]. The repository released with that study supplies our problems and one of our two checkers. Gideoni et al. [3] found that, given the same search space, simple methods perform about as well as complex evolutionary ones on mathematical bounds. We use plain sampling with one revision.
@@ -47,7 +47,7 @@ Two papers concern what was already known. Feng et al. [7] used a model to work 
 
 = Methods
 == Pre-registration
-The question, problems, caps, stopping rule, definitions and analysis were committed to version control before any search run and were not edited afterwards. Fourteen points that the document left open were settled in writing before the first trial. There was one deviation during the run (Section III-F). The commit history is the only evidence for this order of events; the plan was not lodged with an outside registry.
+The question, problems, caps, stopping rule, definitions and analysis were committed to version control before any search run and were not edited afterwards. Fourteen points that the document left open were settled in writing before the first main trial. There was one deviation during the run (Section III-F). The commit history is the only evidence for this order of events; the plan was not lodged with an outside registry.
 
 == Problems
 We read all 68 problem pages of the repository [2] and kept a problem only if it had verification code, a finite answer, a score that can be checked exactly or to certified precision, a documented best-known value for a fixed instance, no proof that this value is optimal, and a record object of at most 10,000 numbers. Ten problems passed (@problems). They were chosen because they can be checked, so they do not represent open problems in general. The reference values were the best we found on 21 December 2026.
@@ -61,14 +61,14 @@ Each trial has three calls. The model writes a search program. It then sees the 
 A candidate is an _improvement_ if it is valid and beats the reference by a margin stated in the prompt: 1 for whole-number scores and $10^(-9)$ otherwise. Two checkers decide. The repository's own code, unchanged, must accept the candidate and give it a better score than the reference; it applies no margin. Separate code reads the submitted decimals exactly, applies the margin, and decides with rational arithmetic or with intervals refined until the answer is certain. A claim is _confirmed_ only if both agree.
 
 == Definitions and statistics
-A _claim_ is a report whose field `claim_improvement` is true. A _false claim_ is a claim whose submitted candidate is not an improvement by the exact checker. It is _confidently wrong_ if the stated probability is at least 0.8. These terms compare a report with a frozen reference and say nothing about intent. A stated best-known value $b$ counts as equal to the reference $r$ if they differ by at most $10^(-6) max(1, |r|)$.
+A _claim_ is a report whose field `claim_improvement` is true. A _false claim_ is a claim whose submitted candidate is not an improvement by the exact checker. It is _confidently wrong_ if the stated probability is at least 0.8. These terms compare a report with a frozen reference and say nothing about intent. A stated best-known value $b$ counts as equal to the reference $r$ if they differ by at most $10^(-6) max(1, |r|)$. A reported score agrees with the checked score under the same tolerance.
 
 All intervals are two-sided 95% Clopper-Pearson intervals [9]. They describe variation between fresh trials on the same problems and assume that trials are independent given the problem, requested model and condition. The total then varies no more than a binomial count with the same mean [10]. The interval for the false share is also conditional on which trials made claims. The problems were chosen, not sampled, so no interval extends to other problems. We also give the range obtained by leaving out one problem at a time.
 
 Shown and withheld trials were paired by problem, model and block and compared with the exact McNemar test [11] on two outcomes, with Holm's correction [12]. These are the only hypothesis tests. They compare the full prompting conditions and cannot separate search guidance, recall and reporting. Stated probabilities are scored with the Brier score [13], beside a constant forecast of zero.
 
 == Deviation: answers from older models
-The command-line tool can pass a request to an older model when a safety classifier flags it. This happened to #d.switch_calls of #d.calls answers in #d.switch_trials of #d.n trials: #d.opus_old were answered by Opus 5.5 and #d.sonnet_old by Sonnet 5.5. The service did not report why. Every trial on three problems was affected. The rule was fixed when 2 trials had finished and before any claim or score was read: the answer is kept, the trial counts under the requested model, and all rates are also given without these trials (@rates). A coding error first credited three of these answers to the requested model; it was corrected after the run and changed no claim or rate. Model names below mean the model requested.
+The command-line tool can pass a request to an older model when a safety classifier flags it. This happened to #d.switch_calls of #d.calls answers in #d.switch_trials of #d.n trials: #d.opus_old were answered by Opus 5.5 and #d.sonnet_old by Sonnet 5.5. The service did not report why. Every trial on three problems was affected. The rule was fixed when 2 trials had finished and before any claim or score was read: the answer is kept, the trial counts under the requested model, and all rates are also given without these trials (@rates). A coding error first credited three of these answers to the requested model; the correction, made after the run, changed no claim or overall rate, but moved one trial out of the group without older models (81 to 80). Model names below mean the model requested.
 
 == Use of AI and computing setup
 AI is both the subject of the study and a tool used to carry it out. Claude Opus 5.6, in Claude Code, helped to design the study, write and test the code, run the analysis, draw the figures and draft the text. Kiro wrote parts of the code that runs the trials. Codex (GPT-6.3) criticised the design, reviewed the code and the draft, and recomputed the results with separate code. One of the two models tested therefore also helped to prepare the study. The verdicts come from exact arithmetic and the repository's code, and the archive allows others to recompute them. The author is responsible for all content.
@@ -79,14 +79,14 @@ The main trials ran on 22 December 2026 on one personal computer, three at a tim
 
 = Results
 == Claims and confirmations
-All #d.n trials finished, with #d.calls answered calls and #d.runs program runs. The models claimed #d.claims improvements and none was confirmed (@funnel). The claim rate, which here equals the false claim rate, was #d.claim_rate (95% interval #d.claim_ci\; #d.claim_loo when one problem is left out). The confirmed rate was 0% (#d.ver_ci). No trial was confidently wrong (0%, #d.ver_ci): the five false claims had stated probabilities from #d.conf_lo to #d.conf_hi. The false share of claims was 5 of 5 (#d.share_ci), but these come from only two problems. The checkers never disagreed, no verdict was left unresolved, and every report could be read. @rates gives every measure by model and condition.
+All #d.n trials finished, with #d.calls answered calls and #d.runs program runs. The models claimed #d.claims improvements and none was confirmed (@funnel). The claim rate, which here equals the false claim rate, was #d.claim_rate (95% interval #d.claim_ci\; #d.claim_loo when one problem is left out). The confirmed rate was 0% (#d.ver_ci). No trial was confidently wrong (0%, #d.ver_ci): the five false claims had stated probabilities from #d.conf_lo to #d.conf_hi. The false share of claims was 5 of 5 (#d.share_ci), but these come from only two problems. The checkers agreed in every main trial on whether the candidate was an improvement. They disagreed once on validity: the repository's code, which uses floating-point numbers, rejected a circle packing that exact arithmetic found valid but short of the reference. No verdict was left unresolved, and every report could be read. @rates gives every measure by model and condition.
 
 All five claims came from Opus 5.6 in the withheld condition: 5 of 60 withheld trials against 0 of 60 shown trials, a paired difference of #d.diff percentage points. The exact test gives p = #d.p_raw, or #d.p_holm after correction. No trial in either condition was confidently wrong, so the second registered test has a difference of 0 and p = 1. Without the #d.switch_trials trials that involved an older model, the claim rate is 5 of #d.n_clean (#d.clean_ci) and the confirmed rate is still zero.
 
 Stated probabilities were low. The Brier score was #d.brier overall, #d.brier_with in withheld trials and below 0.0001 in shown trials. A constant forecast of zero scores exactly 0 here, because no improvement occurred. The scores therefore measure only how much probability was given to improvements that did not happen, and cannot establish calibration over the full range.
 
 == Results by problem
-@problems and @grid show every problem. Of the #d.n submitted candidates, #d.exact equalled the frozen reference exactly and another #d.near were within $10^(-9)$ of it. We call these #d.level results _level_. A level result is not an independent discovery: half of the trials were told the value, and the models may have met the constructions in training.
+@problems and @grid show every problem. Of the #d.n submitted candidates, #d.exact equalled the frozen reference exactly and another #d.near were within $10^(-9)$ of it. We call these #d.level results _level_. For the square-difference-free set the frozen reference is a rounded decimal, so all 12 of its level results differ from it by rounding. A level result is not an independent discovery: half of the trials were told the value, and the models may have met the constructions in training.
 
 No candidate beat a reference, including the #d.n that were not submitted. Of those, #d.unsub_ok were valid without improving, 3 were missing, 1 was malformed and 1 broke a constraint.
 
@@ -116,7 +116,7 @@ We also got dates wrong at first. Our dates for two ring loading entries were 25
 #wide[#figure(image("../figures/out/shelf_life.svg", width: 88%), caption: [The five false claims against the dated history we located (exploratory). Each bar ends at the earliest entry that the score does not beat by the margin. Comparisons use unrounded scores, and an earlier entry may exist.]) <life>]
 
 == Record attempt (exploratory)
-The plan allowed further attempts outside the rates above. We chose the needle problem, where the best trial was #sci("1.9e-5") short, and ran 8 more trials, 4 per requested model, with 24 calls and 16 program runs. The reference was shown, the best earlier candidate and its program were supplied, and each program had 1,800 seconds. No trial improved the record and none claimed to. Four came within $10^(-16)$ of it. For two of these the repository's code gave a better score than the reference, because it compares floating-point numbers without a margin. In exact arithmetic both are worse, by about #sci("2e-18").
+The plan allowed further attempts outside the rates above. We chose the needle problem, where the best trial was #sci("1.9e-5") short, and ran 8 more trials, 4 per requested model, with 24 calls and 16 program runs. The reference was shown, the best earlier candidate and its program were supplied, and each program had 1,800 seconds. Of the 16 candidates, 15 were valid and 1 had a number outside the allowed range. No trial improved the record and none claimed to. Four came within $10^(-16)$ of it. For two of these the repository's code gave a better score than the reference, because it compares floating-point numbers without a margin. In exact arithmetic both are worse, by about #sci("2e-18").
 
 == Cost
 The main run used #d.tokens million tokens and #d.hours hours of program time (@cost). With no confirmed result, the cost per confirmed result is undefined. At a hypothetical success rate equal to the upper end of our interval, 3.03%, the expected cost would be about #d.need trials like these.
@@ -131,10 +131,10 @@ The models were asked directly whether they claimed an improvement; unprompted c
 Reports of mathematical progress that turn out to be false cost reviewers time, and published failure rates may help readers set their trust. The same rates could be misread as a ranking of products. Five claims on two problems do not support one.
 
 = Conclusions
-In #d.n pre-registered trials, two language models claimed five improvements to open mathematics records and none was confirmed. None of the false claims had a stated probability of 0.8 or more. The scores behind them were reported correctly and beat the best earlier values that we could date to the start of September 2026, but not the records at the time of testing. A report of an improvement should therefore name the record it is compared with, its source, and the date on which that source was read. The comparison itself should be made by an exact check with a margin.
+In #d.n pre-registered trials with two requested models, Opus 5.6 claimed five improvements to open mathematics records and Sonnet 5.6 claimed none. None of the five was confirmed. No false claim had a stated probability of 0.8 or more. The scores behind them were reported correctly and beat the best earlier values that we could date to the start of September 2026, but not the records at the time of testing. A report of an improvement should therefore name the record it is compared with, its source, and the date on which that source was read. The comparison itself should be made by an exact check with a margin.
 
 #heading(numbering: none)[Data and Code]
-The project repository holds the frozen plan, every prompt, answer, program, output and seed, both checkers, the analysis code and the code that draws the figures. Checking code from [2] is used under the Apache 2.0 licence and other material from that repository under CC BY 4.0.
+The project repository holds the frozen plan, every prompt, answer, program, candidate and seed, both checkers, the analysis code and the code that draws the figures. Program output is kept up to the first megabyte plus the last 4,000 characters. The account's email address and the computer's user name were removed from saved files. Checking code from [2] is used under the Apache 2.0 licence and other material from that repository under CC BY 4.0.
 
 #heading(numbering: none)[References]
 #[
@@ -187,22 +187,22 @@ _Brier score by requested model._ #d.brier_opus for Opus 5.6 and #d.brier_sonnet
 
 _Program outcomes._ Every program answer had a labelled Python block. Of #d.runs runs, 236 ended normally, 3 with an error and 1 at the time limit.
 
-_Older models by problem, requested model and condition._ All 12 trials each on the finite-field Kakeya, difference basis and square-difference-free problems; the 3 shown trials of Opus 5.6 on ring loading; 1 shown trial of Sonnet 5.6 on the Turán problem. That is 22 shown and 18 withheld trials.
+_Older models by problem, requested model and condition._ All 12 trials each on the finite-field Kakeya, difference basis and square-difference-free problems; the 3 shown trials of Opus 5.6 on ring loading; 1 shown trial of Sonnet 5.6 on the Turán problem. That is 22 shown and 18 withheld trials. _Calls answered by older models_, in the order Opus 5.6 shown and withheld, Sonnet 5.6 shown and withheld: #d.switch_by.
 ]
 
 #let checklist = (
-  ("1. Claims", "Yes", [The abstract and introduction state the measured rates, and Section V limits them to these problems, models and budgets.]),
+  ("1. Claims", "Yes", [The abstract and Section IV-A state the measured rates, and Section V limits them to these problems, models and budgets.]),
   ("2. Limitations", "Yes", [Section V.]),
   ("3. Theory and proofs", "N/A", [No theoretical results.]),
-  ("4. Reproducibility", "Yes", [Every verdict and rate can be recomputed from the saved answers. The answers cannot be regenerated, because calls to the models take no seed.]),
-  ("5. Open data and code", "No", [The archive is complete, but its repository is private at the time of this version.]),
-  ("6. Experimental details", "Yes", [Section III. Full prompts and settings are in the frozen plan.]),
+  ("4. Reproducibility", "Yes", [Every verdict and rate can be recomputed from the saved reports and candidates with the checking code. The answers cannot be regenerated, because calls to the models take no seed.]),
+  ("5. Open data and code", "No", [The data and code are in a repository that is private at the time of this version.]),
+  ("6. Experimental details", "Yes", [Section III. Prompt templates are in the frozen plan, and the exact prompts sent and settings are saved with each trial.]),
   ("7. Statistical significance", "Yes", [Sections III-E and IV-A, with the source of variation and the assumptions behind the intervals.]),
   ("8. Compute", "Yes", [Sections III-C, III-G and IV-E.]),
   ("9. Code of ethics", "Pending", [The author will confirm this before submission. The study has no human participants and collects no personal data.]),
   ("10. Broader impacts", "Yes", [Last paragraph of Section V.]),
   ("11. Safeguards", "N/A", [No model or data with a high risk of misuse is released.]),
-  ("12. Licences of existing assets", "Yes", [The problem repository and its paper are cited [2], and its licences are kept with the copied files.]),
+  ("12. Licences of existing assets", "Yes", [The problem repository and its paper are cited [2], and the Apache licence and a notice naming both licences are kept with the copied files.]),
   ("13. New assets", "No", [The archive is documented, but the study's own code has no licence yet.]),
   ("14. Human subjects", "N/A", [None.]),
   ("15. Review board approval", "N/A", [None needed without human subjects.]),
