@@ -331,149 +331,149 @@ I also tried directly for a new record on the Kakeya needle,
 with eight more trials and more time.
 
 84
-00:06:22,443 --> 00:06:26,693
+00:06:22,443 --> 00:06:27,083
 None beat the record, but two answers looked as if they had.
 
 85
-00:06:26,743 --> 00:06:29,503
+00:06:27,133 --> 00:06:29,893
 A smaller area is better here.
 
 86
-00:06:29,553 --> 00:06:31,773
+00:06:29,943 --> 00:06:32,163
 Look at the last digits.
 
 87
-00:06:31,823 --> 00:06:37,428
+00:06:32,213 --> 00:06:38,243
 Ordinary computer arithmetic gave this answer a smaller area than the record.
 
 88
-00:06:37,478 --> 00:06:42,668
+00:06:38,293 --> 00:06:43,483
 The exact check gives us the true area, and it is slightly larger.
 
 89
-00:06:42,718 --> 00:06:47,138
+00:06:43,533 --> 00:06:47,953
 The gap is tiny, about 2 billionths of a billionth,
 
 90
-00:06:47,188 --> 00:06:50,468
+00:06:48,003 --> 00:06:51,283
 and most of it is the rounding in the published record.
 
 91
-00:06:50,518 --> 00:06:54,548
+00:06:51,333 --> 00:06:55,363
 But the answer also loses to the record's own triangles.
 
 92
-00:06:55,300 --> 00:06:59,670
+00:06:56,100 --> 00:07:00,470
 So I saw two ways in which an answer can look like a record.
 
 93
-00:06:59,720 --> 00:07:01,990
+00:07:00,520 --> 00:07:02,790
 The first is an old reference.
 
 94
-00:07:02,040 --> 00:07:06,160
+00:07:02,840 --> 00:07:06,960
 Five claims beat the old value that the report named,
 
 95
-00:07:06,210 --> 00:07:08,620
+00:07:07,010 --> 00:07:09,420
 and a current record stopped them.
 
 96
-00:07:08,670 --> 00:07:10,590
+00:07:09,470 --> 00:07:11,390
 The second, rounding.
 
 97
-00:07:10,640 --> 00:07:14,080
+00:07:11,440 --> 00:07:14,880
 Two answers that nobody claimed looked better in their repo's code,
 
 98
-00:07:14,130 --> 00:07:17,110
+00:07:14,930 --> 00:07:17,910
 and the exact arithmetic stopped them.
 
 99
-00:07:17,160 --> 00:07:22,010
+00:07:17,960 --> 00:07:22,810
 Once the checker is written, it can check any number of answers.
 
 100
-00:07:22,060 --> 00:07:24,630
+00:07:22,860 --> 00:07:25,430
 Finding the current record is harder.
 
 101
-00:07:24,680 --> 00:07:29,930
+00:07:25,480 --> 00:07:30,730
 My own first dates for two records were wrong, until a review caught it.
 
 102
-00:07:30,667 --> 00:07:33,467
+00:07:31,467 --> 00:07:34,267
 These results are narrow.
 
 103
-00:07:33,517 --> 00:07:39,217
+00:07:34,317 --> 00:07:40,017
 I chose the problems because they can be checked, so they are not a random sample.
 
 104
-00:07:39,267 --> 00:07:44,587
+00:07:40,067 --> 00:07:45,387
 Both models come from one company, and all trials were run on one day.
 
 105
-00:07:44,637 --> 00:07:50,997
+00:07:45,437 --> 00:07:51,797
 A safety filter sent 87 of 360 calls to older models.
 
 106
-00:07:51,047 --> 00:07:54,617
+00:07:51,847 --> 00:07:55,417
 In the 38 matched pairs without such a switch,
 
 107
-00:07:54,667 --> 00:08:00,627
+00:07:55,467 --> 00:08:01,427
 two withheld trials made claims and no shown trial did.
 
 108
-00:08:00,677 --> 00:08:03,007
+00:08:01,477 --> 00:08:03,807
 AI was also a tool here.
 
 109
-00:08:03,057 --> 00:08:09,707
+00:08:03,857 --> 00:08:10,507
 Opus 5.6 helped with the design, the code, the text, the figures and the sketches.
 
 110
-00:08:09,757 --> 00:08:12,977
+00:08:10,557 --> 00:08:13,777
 AWS Kiro wrote part of the code.
 
 111
-00:08:13,027 --> 00:08:16,927
+00:08:13,827 --> 00:08:17,727
 Codex reviewed the work and recomputed the results.
 
 112
-00:08:16,977 --> 00:08:20,517
+00:08:17,777 --> 00:08:21,317
 This says nothing general about AI and mathematics.
 
 113
-00:08:21,267 --> 00:08:26,907
+00:08:22,067 --> 00:08:27,707
 So before you believe a claimed record, ask four questions.
 
 114
-00:08:26,957 --> 00:08:28,867
+00:08:27,757 --> 00:08:29,667
 Which record does it beat?
 
 115
-00:08:28,917 --> 00:08:31,657
+00:08:29,717 --> 00:08:32,457
 When was that record last looked up?
 
 116
-00:08:31,707 --> 00:08:34,997
+00:08:32,507 --> 00:08:35,797
 Did an exact check confirm it, with a margin?
 
 117
-00:08:35,047 --> 00:08:38,077
+00:08:35,847 --> 00:08:38,877
 And how many attempts were there in total?
 
 118
-00:08:38,127 --> 00:08:42,337
+00:08:38,927 --> 00:08:43,137
 If you publish a record, put those four answers next to it.
 
 119
-00:08:42,387 --> 00:08:49,787
+00:08:43,187 --> 00:08:50,587
 The paper, the code and all 120 trials are public, so you can check my claims too.
 
 120
-00:08:49,837 --> 00:08:51,057
+00:08:50,637 --> 00:08:51,857
 Thank you very much.
