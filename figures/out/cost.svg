@@ -55,7 +55,7 @@
 <text x="790.0" y="220.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400">3.5 h</text>
 <text x="935.0" y="220.0" font-size="13" fill="#666666" text-anchor="end" font-weight="400">undefined</text>
 <line x1="490.0" y1="233.0" x2="935.0" y2="233.0" stroke="#e7e7e7" stroke-width="1"/>
-<text x="490.0" y="292.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">At best, 33 trials per confirmed result</text>
-<text x="490.0" y="316.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">or 1.4M tokens. This takes the upper end of the 95%</text>
-<text x="490.0" y="335.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">interval (3.0%) as the true rate. The data set no upper limit.</text>
+<text x="490.0" y="292.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">About 33 trials per confirmed result</text>
+<text x="490.0" y="316.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">or 1.4M tokens, if the true rate were the upper end of</text>
+<text x="490.0" y="335.0" font-size="13" fill="#666666" text-anchor="start" font-weight="400">the 95% interval (3.0%). This is hypothetical: none was confirmed.</text>
 <text x="30.0" y="404.0" font-size="12" fill="#666666" text-anchor="start" font-weight="400">Main run only. Run on a consumer subscription, so cost is given in tokens and time, not money.</text></svg>

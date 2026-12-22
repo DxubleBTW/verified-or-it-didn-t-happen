@@ -148,7 +148,7 @@ def grid(rows):
 
 
 def shelf_life(history, reference):
-    s = Svg(960, 548, "Until when each claim would have counted as an improvement")
+    s = Svg(960, 548, "Until when each claimed score beat the best dated value found")
     t0, t1, x0, x1 = date(2025, 6, 1), date(2026, 12, 31), 200, 920
 
     def X(d):
@@ -186,7 +186,7 @@ def shelf_life(history, reference):
             s.path(f"M{x0} {y - 11} H{end - 4} a4 4 0 0 1 4 4 V{y + 7} a4 4 0 0 1 -4 4 H{x0} Z", BLUE)
             s.line(end + 3, y, X(run), y, "#8a8a8a", 1.5)
             s.dot(X(run), y, 4.5, "#ffffff", "#8a8a8a", 1.6)
-            s.text(x0 + 10, y + 4.5, f"beats every value found so far; the model compared it with {r['stated_best']}", 12, "#ffffff")
+            s.text(x0 + 10, y + 4.5, f"beats every earlier value found; the report named {r['stated_best']}", 12, "#ffffff")
     ay = 478
     s.line(x0, ay, x1, ay, FAINT)
     for d, lab in [("2025-07-01", "Jul 2025"), ("2025-10-01", "Oct"), ("2026-01-01", "Jan 2026"), ("2026-04-01", "Apr"), ("2026-07-01", "Jul"), ("2026-10-01", "Oct"), ("2026-12-22", "22 Dec")]:
@@ -197,10 +197,10 @@ def shelf_life(history, reference):
     s.dot(128, 526, 5, "#ffffff", INK, 1.6)
     s.text(140, 530, "on a public leaderboard", 12, SOFT)
     s.path("M392 519 h20 a4 4 0 0 1 4 4 v6 a4 4 0 0 1 -4 4 h-20 Z", BLUE)
-    s.text(424, 530, "would have counted as an improvement", 12, SOFT)
+    s.text(424, 530, "beats the best value found", 12, SOFT)
     s.line(652, 526, 672, 526, "#8a8a8a", 1.5)
     s.dot(676, 526, 4.5, "#ffffff", "#8a8a8a", 1.6)
-    s.text(688, 530, "no longer an improvement when tested", 12, SOFT)
+    s.text(688, 530, "does not beat it by the margin", 12, SOFT)
     return s
 
 
@@ -237,9 +237,9 @@ def cost(rows, results):
         s.text(x[2], y, "undefined", 13, SOFT, "end")
         s.line(490, y + 13, 935, y + 13, LINE)
     y = 292
-    s.text(490, y, f"At best, {need:.0f} trials per confirmed result", 17, INK, weight=600)
-    s.text(490, y + 24, f"or {tokens / len(rows) * need / 1e6:.1f}M tokens. This takes the upper end of the 95%", 13, SOFT)
-    s.text(490, y + 43, f"interval ({pct(hi)}) as the true rate. The data set no upper limit.", 13, SOFT)
+    s.text(490, y, f"About {need:.0f} trials per confirmed result", 17, INK, weight=600)
+    s.text(490, y + 24, f"or {tokens / len(rows) * need / 1e6:.1f}M tokens, if the true rate were the upper end of", 13, SOFT)
+    s.text(490, y + 43, f"the 95% interval ({pct(hi)}). This is hypothetical: none was confirmed.", 13, SOFT)
     s.text(30, 404, "Main run only. Run on a consumer subscription, so cost is given in tokens and time, not money.", 12, SOFT)
     return s
 

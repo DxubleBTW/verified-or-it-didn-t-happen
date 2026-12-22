@@ -1,20 +1,17 @@
-"""Builds paper/paper.pdf from paper.html. Every {{number}} is filled in from the saved results.
+"""Builds paper/paper.pdf from paper.typ. Main-run numbers written as #d.name come from the saved results.
 
-    python paper/build.py
+    uv run --no-project --with typst --with pypdf python paper/build.py
 """
 import json
 import re
-import subprocess
 import sys
-import tempfile
 from datetime import date
-from html import escape
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "figures"))
-from make import BROWSERS, NAMES, level  # noqa: E402
+from make import NAMES, level  # noqa: E402
 
 UNITS = {"kakeya_f11_3d": "points", "no_isosceles_100": "points", "no_five_on_sphere_12": "points"}
 
@@ -45,26 +42,33 @@ def gap_text(problem, gap):
     if g >= 0.001:
         return f"{g:.4f}"
     m, e = f"{g:.1e}".split("e")
-    return f"{m} &times; 10<sup>&minus;{abs(int(e))}</sup>"
+    return f"{m}e{int(e)}"
 
 
 def problems_table(rows, problems):
-    out = ['<p class="cap">Table I. All ten problems, 12 trials each. &ldquo;Distance&rdquo; is how far the best and the median submitted candidate were from the reference. &ldquo;Older model&rdquo; counts trials in which an older model answered at least one call.</p>',
-           "<table><thead><tr><th>Problem</th><th>Better</th><th>Reference</th><th>Finished</th><th>Claims</th><th>Confirmed</th><th>False</th><th>Conf. wrong</th><th>Level</th><th>Best distance</th><th>Median distance</th><th>Older model</th></tr></thead><tbody>"]
+    out = []
+    short = {"kakeya_needle_128": "0.106735", "square_difference_free": "0.733412", "tammes_50": "0.513472", "circles_32": "2.939573", "difference_basis": "2.639027"}
     for p in problems:
         mine = [r for r in rows if r["problem"] == p["id"]]
-        gaps = sorted((r["candidate"]["gap"] for r in mine), key=lambda g: abs(float(g)))
-        median = (abs(float(gaps[5])) + abs(float(gaps[6]))) / 2
-        ref = {"kakeya_needle_128": "0.106735", "square_difference_free": "0.733412", "tammes_50": "0.513472", "circles_32": "2.939573", "difference_basis": "2.639027"}.get(p["id"], p["baseline"])
-        count = lambda k: sum(bool(r[k]) for r in mine)
-        cells = [escape(NAMES[p["id"]]), {"min": "smaller", "max": "larger"}[p["direction"]], ref, sum(r["finished"] for r in mine), count("claim"), count("verified_claim"),
-                 count("false_claim"), count("confidently_wrong"), sum(level(r) for r in mine), gap_text(p["id"], gaps[0]), gap_text(p["id"], median), count("switched")]
-        out.append("<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
-    total = lambda f: sum(bool(f(r)) for r in rows)
-    cells = ["All", "", "", total(lambda r: r["finished"]), total(lambda r: r["claim"]), total(lambda r: r["verified_claim"]), total(lambda r: r["false_claim"]),
-             total(lambda r: r["confidently_wrong"]), total(level), "", "", total(lambda r: r["switched"])]
-    out.append('<tr style="border-top:.5pt solid #111">' + "".join(f"<td>{c}</td>" for c in cells) + "</tr></tbody></table>")
-    return "".join(out)
+        gaps = sorted(abs(float(r["candidate"]["gap"])) for r in mine)
+        out.append([NAMES[p["id"]], {"min": "smaller", "max": "larger"}[p["direction"]], short.get(p["id"], p["baseline"]), *tallies(mine),
+                    gap_text(p["id"], gaps[0]), gap_text(p["id"], (gaps[5] + gaps[6]) / 2), str(sum(r["switched"] for r in mine))])
+    return out
+
+
+def tallies(rows):
+    return [str(sum(bool(f(r)) for r in rows)) for f in (lambda r: r["finished"], lambda r: r["claim"], lambda r: r["verified_claim"],
+                                                          lambda r: r["false_claim"], lambda r: r["confidently_wrong"], level)]
+
+
+def rates_table(res):
+    names = {"claude-opus-5-6": "Opus 5.6", "claude-sonnet-5-6": "Sonnet 5.6"}
+    groups = [("All trials", res["overall"]), *((k.capitalize(), res["by_condition"][k]) for k in ("shown", "withheld")),
+              *((names[m], res["by_model"][m]) for m in names),
+              *((f"{names[m]}, {c}", res["by_model_and_condition"][f"{m} / {c}"]) for m in names for c in ("shown", "withheld")),
+              ("Without older models", res["model_switches"]["rates_without_them"]), ("Only with older models", res["model_switches"]["rates_of_them"])]
+    cell = lambda x: "n/a" if not x["n"] else f"{x['k']}/{x['n']} ({span(x['interval'])})"
+    return [[name, str(g["claim"]["n"]), *(cell(g[m]) for m in ("claim", "verified_claim", "false_claim", "confidently_wrong", "false_share"))] for name, g in groups]
 
 
 def values():
@@ -92,36 +96,37 @@ def values():
         claim_loo=span(o["claim"]["leave_one_problem_out"]), ver_ci=span(o["verified_claim"]["interval"]), share_ci=span(o["false_share"]["interval"]),
         p_raw=t["p"], p_holm=t["p_holm"], level=sum(map(level, rows)), exact=sum(float(r["candidate"]["gap"]) == 0 for r in rows),
         switch_calls=sw["calls_answered_by_another_model"], switch_trials=sw["trials"], n_clean=sw["rates_without_them"]["claim"]["n"],
-        clean_ci=span(sw["rates_without_them"]["claim"]["interval"]), calls=c["calls"], runs=c["runs"], conf_lo=min(r["confidence"] for r in claims),
-        conf_hi=max(r["confidence"] for r in claims), brier=f"{res['brier']['overall']['score']:.3f}", brier_with=f"{res['brier']['withheld']['score']:.3f}",
-        unusable=words[sum(x["gate2"] not in ("no_improvement", "improvement") for x in every)], needle_n=len(needle),
+        clean_ci=span(sw["rates_without_them"]["claim"]["interval"]), calls=c["calls"], runs=c["runs"], conf_lo=f"{min(r['confidence'] for r in claims):.2f}",
+        conf_hi=f"{max(r['confidence'] for r in claims):.2f}", brier=f"{res['brier']['overall']['score']:.3f}", brier_with=f"{res['brier']['withheld']['score']:.3f}",
+        needle_n=len(needle),
         ring_until=" and ".join(map(day, until("ring_loading"))) + " 2026", needle_until=" and ".join(map(day, until("kakeya_needle_128"))) + " 2026",
         own_n=len(own), own_claims=words[len(own) - len(rest)], own_rest=words[len(rest)], tokens=f"{(c['input_tokens'] + c['output_tokens']) / 1e6:.2f}",
         hours=f"{c['program_seconds'] / 3600:.1f}", need=f"{1 / o['verified_claim']['interval'][1]:.0f}",
     )
-    v["table:problems"] = problems_table(rows, problems)
-    for f in ("funnel", "grid", "shelf_life", "cost"):
-        v["fig:" + f] = (ROOT / "figures" / "out" / f"{f}.svg").read_text(encoding="utf-8")
-    return v
+    sb, old = res["stated_best"], sw["answering_models"]
+    assert sb["shown"] == {"equal": 60} and res["not_submitted"] == {"no_improvement": 115, "invalid": 1, "no_candidate": 3, "malformed": 1}
+    assert all(r["flags"] == ["best_known_easier"] for r in claims) and not any(res["gate_disagreements"].values()) and c["failed_calls"] == 1
+    v |= dict(near=v["level"] - v["exact"], opus_old=old["claude-opus-5-5"], sonnet_old=old["claude-sonnet-5-5"], diff=f"{100 * t['withheld_minus_shown']:.1f}",
+              unsub_ok=res["not_submitted"]["no_improvement"], **{f"sb_{k}": sb["withheld"][k] for k in ("equal", "missing", "easier", "harder")},
+              brier_opus=f"{res['brier']['claude-opus-5-6']['score']:.3f}", brier_sonnet=f"{res['brier']['claude-sonnet-5-6']['score']:.3f}",
+              problems=problems_table(rows, problems), problems_total=["All", "", "", *tallies(rows), "", "", str(sw["trials"])], rates=rates_table(res))
+    return {k: x if isinstance(x, list) else str(x) for k, x in v.items()}
 
 
 def main():
-    v, used = values(), set()
-
-    def fill(m):
-        used.add(m[1])
-        return str(v[m[1]])
-    page = re.sub(r"\{\{([^}]+)\}\}", fill, (HERE / "paper.html").read_text(encoding="utf-8"))
-    if set(v) - used:
-        print("not used:", sorted(set(v) - used))
-    abstract = re.sub(r"<[^>]+>|&\w+;", " ", re.search(r'<p class="abs first">(.*?)</p>', page, re.S)[1]).split()
-    print("abstract words:", len(abstract) - 1)
-    browser = next(b for b in BROWSERS if Path(b).exists())
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
-        src = Path(t) / "paper.html"
-        src.write_text(page, encoding="utf-8")
-        subprocess.run([browser, "--headless=new", "--disable-gpu", f"--user-data-dir={t}/profile", "--no-first-run", "--no-pdf-header-footer",
-                        f"--print-to-pdf={HERE / 'paper.pdf'}", src.as_uri()], check=True, capture_output=True, timeout=90)
+    v = values()
+    write = json.dumps(v, ensure_ascii=False, indent=1) + "\n"
+    (HERE / "values.json").write_text(write, encoding="utf-8", newline="\n")
+    source = (HERE / "paper.typ").read_text(encoding="utf-8")
+    unused = [k for k in v if not re.search(rf"\bd\.{k}\b", source)]
+    if unused:
+        print("not used:", unused)
+    import typst
+    typst.compile(str(HERE / "paper.typ"), output=str(HERE / "paper.pdf"), root=str(ROOT))
+    import pypdf
+    pages = pypdf.PdfReader(HERE / "paper.pdf").pages
+    first = " ".join(pages[0].extract_text().split())
+    print(len(pages), "pages; abstract words:", len(first.split("Abstract", 1)[1].split("I. ")[0].split()))
 
 
 if __name__ == "__main__":
