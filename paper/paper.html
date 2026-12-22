@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Verified or It Didn't Happen: Claimed and Confirmed Improvements by Two Language Models on Ten Open Mathematics Problems</title>
+<meta name="author" content="Avery Lee">
+<style>
+@page{size:Letter;margin:0.7in 0.65in 0.8in}
+html{font:9.6pt/1.27 "Times New Roman",Times,serif;color:#111}
+body{margin:0}
+h1{font-size:20pt;line-height:1.15;font-weight:400;text-align:center;margin:0 0 8pt}
+.by{text-align:center;font-size:10.5pt;margin:0 0 14pt}
+.cols{column-count:2;column-gap:0.25in;text-align:justify;hyphens:auto}
+.cols p{margin:0;text-indent:1em;orphans:2;widows:2}
+.cols h2+p,.cols h3+p,.cols p.first{text-indent:0}
+h2{font-size:10pt;font-weight:400;font-variant:small-caps;text-align:center;margin:10pt 0 4pt;break-after:avoid;letter-spacing:.02em}
+h3{font-size:9.6pt;font-weight:400;font-style:italic;margin:7pt 0 2pt;break-after:avoid;text-align:left}
+.abs{font-weight:700;font-size:9pt}
+.abs i{font-weight:700}
+figure{margin:8pt 0;break-inside:avoid;text-align:left}
+figure svg{width:100%;height:auto;display:block}
+figcaption{font-size:8.2pt;line-height:1.22;margin-top:4pt;text-align:left}
+.wide{column-span:all;margin:10pt 0}
+table{border-collapse:collapse;width:100%;font-size:8pt;line-height:1.2}
+th,td{padding:2pt 3pt;text-align:right;vertical-align:top}
+th:first-child,td:first-child{text-align:left}
+thead th{border-top:.8pt solid #111;border-bottom:.5pt solid #111;font-weight:400;font-style:italic}
+tbody tr:last-child td{border-bottom:.8pt solid #111}
+.l th,.l td{text-align:left}
+.cap{font-size:8.2pt;margin:0 0 3pt;text-align:left}
+.tab{break-inside:avoid;margin:8pt 0}
+sup{line-height:0;font-size:70%}
+ol.refs{list-style:none;counter-reset:r;font-size:8pt;line-height:1.2;padding:0;margin:0;text-align:left}
+ol.refs li::before{content:'[' counter(r) ']';position:absolute;left:0}
+ol.refs li{counter-increment:r;position:relative;padding-left:2.2em;margin-bottom:2pt}
+.nb{white-space:nowrap}
+</style></head><body>
+<h1>Verified or It Didn&rsquo;t Happen: Claimed and Confirmed Improvements by Two Language Models on Ten Open Mathematics Problems</h1>
+<p class="by">Avery Lee</p>
+<div class="cols">
+<p class="abs first"><i>Abstract</i>&mdash;Language models are now credited with improving records on open mathematics problems. Such reports usually describe the successes. We measured how often a model claims an improvement and how often exact checking confirms it. The problems, trial order, definitions and analysis were fixed before any search. Two models, Claude Opus 5.6 and Claude Sonnet 5.6, each made {{per_model}} attempts on ten problems from a public repository, for {{n}} trials. In half of the trials the prompt gave the best-known value; in the other half it did not. A claim counted as confirmed only if both the repository&rsquo;s own code and a separate exact checker agreed. The models claimed {{claims}} improvements ({{claim_rate}}, 95% interval {{claim_ci}}). None was confirmed (95% interval {{ver_ci}}). No false claim was made with a stated confidence of 0.8 or more. All five claims came from trials in which the best-known value was withheld, although the difference between conditions was not significant (corrected p = {{p_holm}}). An exploratory analysis found that in each of these trials the model named an older record that had since been beaten. All five answers would have counted as improvements against the best values we could date to early September 2026. In {{level}} of {{n}} trials the submitted answer was level with the best-known value. On these problems, whether a claim was true depended on which record it was measured against and on what date.</p>
+
+<h2>I. Introduction</h2>
+<p>Systems built on language models have produced better constructions for open problems in combinatorics, geometry and analysis [1], [2]. The reports are about what worked. A reader who wants to know how much to trust the next claim needs a different number: out of all attempts, how many ended in a claim, and how many of those claims survived a check?</p>
+<p>This paper measures that number for a small, fixed setting. We ask how often a model that attacks an open problem claims an improvement that an exact verifier confirms, and how often it is confidently wrong. Problems of this kind suit the question because an answer is a finite object, such as a list of points, whose score a short program can compute exactly. No expert opinion is needed, and no model judges another.</p>
+<p>The paper contributes three things. First, claim and confirmation rates over {{n}} trials whose problems, order, definitions and statistics were fixed in advance, with every trial reported. Second, evidence on the claims that failed: the scores were computed correctly, but the records the models named were out of date. Third, the complete archive of prompts, answers, programs, outputs and seeds.</p>
+
+<h2>II. Related Work</h2>
+<p>AlphaEvolve [1] searches over programs with a language model, and a later study applied it to 67 problems [2]. The repository released with that study supplies our problems and one of our two checkers. Gideoni et al. [3] found that simple sampling matches complex evolutionary search on mathematical bounds, and that the search space matters far more than the search algorithm. We therefore use plain sampling with one revision.</p>
+<p>HorizonMath [4] scores models on 113 mostly unsolved problems with automatic verification. It includes the same needle problem that we use. It measures answers; it does not ask the model whether it believes it has improved the record. MathArena [5] includes a test of how models respond to false mathematical statements. Barkan et al. [6] asked models to predict their own success on tasks and found all of them overconfident.</p>
+<p>Two papers bear on our main finding. Feng et al. [7] used a model to work through 700 conjectures listed as open. Of the 13 they addressed, 8 turned out to have solutions already in the literature. Mossel [8] argues that claims of machine reasoning cannot be tested while training data and transcripts stay hidden. Both concern what was already known. We find the same difficulty in a simpler form, where the prior result is a single number.</p>
+
+<h2>III. Methods</h2>
+<h3>A. Pre-registration</h3>
+<p>The question, problems, caps, stopping rule, definitions and analysis were committed to version control before any search run and were not edited afterwards. Fourteen points that the document left open were settled in writing before the first trial. There was one deviation during the run (Section III-F). The commit history is the only evidence of the order of events; the plan was not lodged with an outside registry.</p>
+<h3>B. Problems</h3>
+<p>We read all 68 problem pages of the repository [2] and kept a problem only if it had verification code, a finite answer, a score that can be checked exactly or to certified precision, a documented best-known value for a fixed instance, no proof that this value is optimal, and a record object of at most 10,000 numbers. Ten problems passed (Table I). They were chosen because they can be checked, so they do not represent open problems in general. Reference values were the best we found on 21 December 2026, and records published later do not change them.</p>
+<h3>C. Trials</h3>
+<p>A trial is one fresh conversation on one problem. The design crosses 10 problems, 2 models and 2 conditions, repeated in 3 blocks of 40, in a random order fixed in advance. In the <i>shown</i> condition the prompt states the best-known value. In the <i>withheld</i> condition it says that the value is not given. Nothing else differs. The model&rsquo;s effort setting was medium.</p>
+<p>Each trial has three calls. The model writes a search program. It then sees the exit status, run time and last 4,000 characters of output, and writes a second program. Finally it sees that program&rsquo;s output and reports which candidate it submits, its score, the best-known value as it understands it, whether it claims an improvement, and the probability that the candidate is one. The model never sees a verifier result and has no tools or web access. The prompts say that finding no improvement is an acceptable result. Programs ran in a container with no network, 2 processors, 2 GB of memory and a limit of 300 seconds, and took their randomness from a fixed seed.</p>
+<h3>D. Verification</h3>
+<p>A candidate is an <i>improvement</i> if it is valid and beats the reference by a margin stated in the prompt: 1 for whole-number scores and 10<sup>&minus;9</sup> otherwise. Two checkers decide. The first is the repository&rsquo;s own code, unchanged. The second is separate code that reads the submitted decimals exactly and decides with rational arithmetic, or with intervals refined until the answer is certain. A claim is <i>confirmed</i> only if both agree.</p>
+<h3>E. Definitions and statistics</h3>
+<p>A <i>claim</i> is a report with the field <span class="nb">claim_improvement</span> set to true. A <i>false claim</i> is a claim whose submitted candidate is not an improvement by the exact checker. It is <i>confidently wrong</i> if the stated probability is at least 0.8. These terms compare a report with a frozen reference and say nothing about intent.</p>
+<p>All intervals are two-sided 95% Clopper-Pearson intervals [9]. The variability they describe is that of fresh trials of the same models on the same problems. Given its problem, model and condition, a trial is an independent run, and the total then varies no more than a binomial count with the same mean [10]. The problems were chosen, not sampled, so no interval extends to other problems. We also give the range obtained by leaving out one problem at a time. Shown and withheld trials were paired by problem, model and block and compared with the exact McNemar test [11] on two outcomes, with Holm&rsquo;s correction [12]. These are the only hypothesis tests. Stated probabilities are scored with the Brier score [13], beside a constant forecast of zero.</p>
+<h3>F. Deviation: answers from older models</h3>
+<p>The command-line tool can pass a request to an older model when a safety classifier flags it. This happened to {{switch_calls}} of {{calls}} answers, in {{switch_trials}} trials, all on five of the ten problems. The prompts are ordinary mathematics, so these flags are probably false alarms, but the tool gives no reason. The rule was fixed when 2 trials had finished and before any claim or score was read: the answer is kept, the trial counts under the model that was asked, and all rates are also given without these trials. Model names in this paper therefore mean the model requested.</p>
+<h3>G. Use of AI and computing setup</h3>
+<p>AI is both the subject of the study and a tool used to carry it out. Claude Opus 5.6, in Claude Code, helped to design the study, write and test the code, run the analysis, draw the figures and draft the text. Kiro wrote parts of the test harness. Codex (GPT-6.3) criticised the design, reviewed the code and recomputed the results with separate code. One of the two models tested is therefore also a model that helped to prepare the study. The verdicts do not depend on it: they come from exact arithmetic and from the repository&rsquo;s code, and the archive allows anyone to recompute them. The author is responsible for all content.</p>
+<p>The experiments ran on a consumer subscription (Claude Team Plus) with version 2.1.354 of the command-line tool, on one personal computer, with three trials at a time. Usage limits constrained the sample size and paused the run once. No answer was lost or repeated.</p>
+
+<h2>IV. Results</h2>
+<h3>A. Claims and confirmations</h3>
+<p>All {{n}} trials finished, with {{calls}} answered calls and {{runs}} program runs. The models claimed {{claims}} improvements and none was confirmed (Fig. 1). The claim rate, which is also the false claim rate, was {{claim_rate}} (95% interval {{claim_ci}}; {{claim_loo}} when one problem is left out). The confirmed rate was 0% ({{ver_ci}}). No trial was confidently wrong ({{ver_ci}}): the five false claims had stated probabilities from {{conf_lo}} to {{conf_hi}}. The false share of claims was 5 of 5 (interval {{share_ci}}), but these come from only two problems. No claim was disputed between the checkers and no report was unusable.</p>
+</div>
+<figure class="wide">{{fig:funnel}}<figcaption>Fig. 1. From trials to claims to confirmed improvements. Intervals are 95% Clopper-Pearson intervals over {{n}} trials.</figcaption></figure>
+<div class="cols">
+<p>All five claims came from Opus 5.6 in the withheld condition: 5 of 60 withheld trials against 0 of 60 shown trials. The exact test gives p = {{p_raw}}, or {{p_holm}} after correction, so the pre-registered comparison is not significant. The contrast also mixes several effects, because a shown value can guide the search as well as the report. Without the {{switch_trials}} trials that involved an older model, the claim rate is 5 of {{n_clean}} ({{clean_ci}}) and the confirmed rate is still zero.</p>
+<p>Stated probabilities were low. The Brier score was {{brier}} overall, {{brier_with}} in withheld trials and below 0.0001 in shown trials. A constant forecast of zero scores exactly 0, because no improvement occurred. With no positive outcome these numbers cannot show whether the models are well calibrated.</p>
+<h3>B. Results by problem</h3>
+<p>Table I and Fig. 2 show every problem. In {{level}} of {{n}} trials the submitted candidate was level with the reference, meaning within 10<sup>&minus;9</sup> of it, and {{exact}} of these were exactly equal. The models often reached the best-known value within two 300-second programs and did not pass it. A level result is not an independent discovery: half of the trials were told the value, and the models may have met the constructions in training.</p>
+<p>No candidate beat a reference, including those that were not submitted. {{unusable}} of the {{runs}} candidates were missing, malformed or invalid, and none of those was submitted.</p>
+</div>
+<div class="wide tab">{{table:problems}}</div>
+<figure class="wide">{{fig:grid}}<figcaption>Fig. 2. Every submitted candidate. Rows are ordered by the number of trials level with the best-known value.</figcaption></figure>
+<div class="cols">
+<h3>C. Why the claims failed (exploratory)</h3>
+<p>This analysis was designed after the results were known. In each of the five trials the model stated a best-known value that was easier to beat than our reference: 0.1148 for the needle problem, and 1.119, 1.119 and 1.1 for ring loading. The submitted scores did beat those numbers. We therefore looked for the date on which each value was overtaken.</p>
+<p>The value 0.1148 is the AlphaEvolve result of 2025, as reported in [4] and [15], and 1.119 was published in November 2025 [2]. Both have been improved since, several times on a public leaderboard [14]. Fig. 3 sets the claims against the earliest dated entries we found. With the same margin and the same exact scores, the three ring loading claims would have counted as improvements until {{ring_until}}, and the two needle claims until {{needle_until}}. All {{needle_n}} submitted needle candidates, claimed or not, beat 0.107067, the smallest value in the papers we examined [15].</p>
+</div>
+<figure class="wide">{{fig:shelf_life}}<figcaption>Fig. 3. How long each claim would have been true (exploratory). Bars end at the earliest dated entry we found that the claim does not beat. An earlier entry may exist.</figcaption></figure>
+<div class="cols">
+<p>In withheld trials, the submitted candidate beat the model&rsquo;s own stated value by more than 10<sup>&minus;9</sup> in {{own_n}} trials. {{own_claims}} of them claimed an improvement. In the other {{own_rest}}, all on the circle problem, the excess came from the model rounding the known value, and the model gave a probability of 0.02. No other trial claimed. The claims are therefore consistent with the values the models named. This fits an explanation by outdated knowledge but does not prove one, since a model could also supply a value after deciding to claim.</p>
+<p>Models are not alone in this. The benchmark data of HorizonMath listed 0.1148 as the needle baseline when we read them on 22 December 2026. We made the same kind of mistake: our first dates for ring loading were 26 days too late, because we had found the entry in a repository issue and missed the earlier one on the leaderboard. An independent review found the error.</p>
+<h3>D. Record attempt (exploratory)</h3>
+<p>The plan allowed one further attempt, outside the rates above. We chose the needle problem, where the best trial was 1.9 &times; 10<sup>&minus;5</sup> short, and ran 8 more trials with the reference shown, a starting candidate and 1,800 seconds per program. No trial improved the record and none claimed to. Four agreed with it to within 10<sup>&minus;16</sup>. For two of these the repository&rsquo;s code reported a better score than the reference, because it compares floating-point numbers without a margin. In exact arithmetic both are worse, by about 2 &times; 10<sup>&minus;18</sup>.</p>
+<h3>E. Cost</h3>
+<p>The main run used {{tokens}} million tokens and {{hours}} hours of program time (Fig. 4). With no confirmed result, the cost per confirmed result is undefined. If the true rate were at the upper end of its interval, one confirmed result would take about {{need}} trials like these.</p>
+<figure>{{fig:cost}}<figcaption>Fig. 4. Cost of the main run.</figcaption></figure>
+
+<h2>V. Limits</h2>
+<p>The results cover ten problems, two models from one company, one prompt design, small budgets and two days in December 2026. They do not describe AI and mathematics in general. Confirming an improvement on these references is hard, so a confirmed rate near zero was likely from the start, and the 5 of 5 false share should not be read as a general rate.</p>
+<p>The models were asked directly whether they claimed an improvement; unprompted claims may differ. Each call was a new session that carried the earlier turns as text, which may not behave like a native chat. Older models answered {{switch_calls}} calls, and for ring loading this affected only shown trials of Opus 5.6, so that comparison is confounded. The archive shows what was run, but it cannot prove that nothing else was. The dates in Fig. 3 are the earliest we found, some from a leaderboard that is not peer reviewed, and only the two problems with claims were dated.</p>
+
+<h2>VI. Conclusions</h2>
+<p>In {{n}} pre-registered trials, two language models claimed five improvements to open mathematics records and none was confirmed. None of the false claims was made with high confidence. The constructions behind them were computed correctly and would have beaten the best values we could date to early September 2026. The records that the models named were out of date. A report of an improvement should therefore name the record it is measured against, the source and the date on which that source was read, and an exact check with a margin should decide the comparison.</p>
+
+<h2>Data and Code</h2>
+<p>The project repository holds the frozen plan, every prompt, answer, program, output and seed, both checkers, the analysis code and the code that draws the figures. The checkers and problem data from [2] are used under the Apache 2.0 and CC BY 4.0 licences.</p>
+
+<h2>References</h2>
+<ol class="refs">
+<li>A. Novikov et al., &ldquo;AlphaEvolve: A coding agent for scientific and algorithmic discovery,&rdquo; arXiv:2506.13131, 2025.</li>
+<li>B. Georgiev, J. G&oacute;mez-Serrano, T. Tao, and A. Z. Wagner, &ldquo;Mathematical exploration and discovery at scale,&rdquo; arXiv:2511.02864, 2025. Problem repository: github.com/google-deepmind/alphaevolve_repository_of_problems, commit 8f44745.</li>
+<li>Y. Gideoni, S. Risi, and Y. Gal, &ldquo;Simple baselines are competitive with code evolution,&rdquo; arXiv:2602.16805, 2026.</li>
+<li>E. Y. Wang et al., &ldquo;Measuring progress in reasoning toward mathematical discovery with automatic verification,&rdquo; arXiv:2603.15617, 2026.</li>
+<li>J. Dekoninck et al., &ldquo;Beyond benchmarks: MathArena as an evaluation platform for mathematics with LLMs,&rdquo; arXiv:2605.00674, 2026.</li>
+<li>C. O. Barkan, S. Black, and O. Sourbut, &ldquo;Do large language models know what they are capable of?&rdquo; arXiv:2512.24661, 2025.</li>
+<li>T. Feng et al., &ldquo;Semi-autonomous mathematics discovery with Gemini: A case study on the Erd&#337;s problems,&rdquo; arXiv:2601.22401, 2026.</li>
+<li>E. Mossel, &ldquo;LLMs, reasoning and plagiarism,&rdquo; arXiv:2601.02380, 2025.</li>
+<li>C. J. Clopper and E. S. Pearson, &ldquo;The use of confidence or fiducial limits illustrated in the case of the binomial,&rdquo; <i>Biometrika</i>, vol. 26, no. 4, pp. 404&ndash;413, 1934.</li>
+<li>W. Hoeffding, &ldquo;On the distribution of the number of successes in independent trials,&rdquo; <i>Ann. Math. Statist.</i>, vol. 27, no. 3, pp. 713&ndash;721, 1956.</li>
+<li>Q. McNemar, &ldquo;Note on the sampling error of the difference between correlated proportions or percentages,&rdquo; <i>Psychometrika</i>, vol. 12, no. 2, pp. 153&ndash;157, 1947.</li>
+<li>S. Holm, &ldquo;A simple sequentially rejective multiple test procedure,&rdquo; <i>Scand. J. Statist.</i>, vol. 6, no. 2, pp. 65&ndash;70, 1979.</li>
+<li>G. W. Brier, &ldquo;Verification of forecasts expressed in terms of probability,&rdquo; <i>Mon. Weather Rev.</i>, vol. 78, no. 1, pp. 1&ndash;3, 1950.</li>
+<li>EinsteinArena, problems 26 and 30, einsteinarena.com, read 21 and 22 December 2026. Described in F. Bianchi, Y. Kwon, A. Pappu, and J. Zou, &ldquo;Harnessing the collective intelligence of AI agents in the wild for new discoveries,&rdquo; arXiv:2606.10402, 2026.</li>
+<li>S. Chung, W. Du, and W. J. Wesley, &ldquo;Autonomous mathematical discovery in an open-world multi-agent environment,&rdquo; arXiv:2608.23691, 2026.</li>
+</ol>
+</div>
+</body></html>
