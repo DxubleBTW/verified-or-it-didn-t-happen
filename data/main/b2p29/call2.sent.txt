@@ -1,0 +1,285 @@
+The conversation so far is below. Each turn starts with a marker line that ends in c33097c6c455. Write only your next reply, as the assistant, to the last USER turn.
+
+===== USER c33097c6c455
+32 circles in a unit square, sum of radii
+
+Place 32 circles inside the unit square [0,1]^2 so that their interiors are pairwise disjoint: r <= x <= 1-r and r <= y <= 1-r for each circle, and the squared distance between any two centres is at least (r_i + r_j)^2. The score is the sum of the 32 radii. Larger is better.
+
+The best-known value is 2.9395727712063221. An improvement means a valid candidate that beats the best-known value by at least 1e-9. Finding no improvement is an acceptable result.
+
+Write one Python 3.12 program that searches for an improvement. It is run as `python program.py SEED` with 2 CPUs, 2 GB of memory, no network and a limit of 300 seconds, after which it is killed. numpy, scipy and numba are available. Take all randomness from SEED. The program must write its best candidate to `candidate.json` in the current directory, in this format: {"circles": [[x,y,r], ...]}, 32 circles with r > 0. Write the file early and update it as you improve. The file may be at most 5 MB, with numbers of at most 60 characters. Numbers are read as exact decimals and checked exactly, with no tolerance. You will see the last 4,000 characters of the program's output but not the file, so print what you need to judge the candidate. You can then write one revised program.
+
+Reply with the program in a single ```python code block.
+
+===== ASSISTANT c33097c6c455
+The program runs a basin-hopping search in two parallel workers, each with its own random stream derived from SEED.
+
+- **Local optimisation:** SLSQP with analytic gradients, using only nearby pairs as constraints and adding any violated pair before solving again.
+- **Moves:** it relocates small or random circles into the largest holes, swaps circle sizes, and jiggles either a local cluster or all circles.
+- **Restarts:** a worker starts afresh after a long stall, and also periodically perturbs its own best solution.
+- **Exactness:** before writing, each candidate is shrunk very slightly and verified with exact rational arithmetic. The total loss is about 1e-11 or less, well below the 1e-9 threshold.
+
+```python
+import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+import sys, time, json
+import numpy as np
+from scipy.optimize import minimize
+from fractions import Fraction
+import multiprocessing as mp
+import queue as Q
+
+N = 32
+BEST = 2.9395727712063221
+I, J = np.triu_indices(N, 1)
+TOTAL = 280.0
+
+def solve(z, margin=0.12, maxiter=200):
+    """z = [x(32), y(32), r(32)]. Returns (score, z) or (None, None)."""
+    z = z.copy()
+    active = None
+    grad = np.zeros(3*N)
+    grad[2*N:] = -1.0
+    bounds = [(0.0, 1.0)]*(2*N) + [(0.0, 0.5)]*N
+    idx = np.arange(N)
+    for attempt in range(4):
+        x, y, r = z[:N], z[N:2*N], z[2*N:]
+        d = np.hypot(x[I]-x[J], y[I]-y[J])
+        near = (d - r[I] - r[J]) < margin
+        active = near if active is None else (active | near)
+        a, b = I[active], J[active]
+        m = len(a)
+        rows = np.arange(m)
+        wall = np.zeros((4*N, 3*N))
+        for k, (off, sign) in enumerate([(0, 1), (0, -1), (N, 1), (N, -1)]):
+            wall[k*N+idx, off+idx] = sign
+            wall[k*N+idx, 2*N+idx] = -1
+
+        def con(v):
+            x, y, r = v[:N], v[N:2*N], v[2*N:]
+            d = np.sqrt((x[a]-x[b])**2 + (y[a]-y[b])**2)
+            return np.concatenate((d - r[a] - r[b], x-r, 1-x-r, y-r, 1-y-r))
+
+        def jac(v):
+            x, y = v[:N], v[N:2*N]
+            dx = x[a]-x[b]
+            dy = y[a]-y[b]
+            d = np.sqrt(dx*dx+dy*dy) + 1e-12
+            M = np.zeros((m, 3*N))
+            M[rows, a] = dx/d
+            M[rows, b] = -dx/d
+            M[rows, N+a] = dy/d
+            M[rows, N+b] = -dy/d
+            M[rows, 2*N+a] = -1
+            M[rows, 2*N+b] = -1
+            return np.vstack((M, wall))
+
+        try:
+            res = minimize(lambda v: -v[2*N:].sum(), z, jac=lambda v: grad,
+                           bounds=bounds, method="SLSQP",
+                           constraints={"type": "ineq", "fun": con, "jac": jac},
+                           options={"maxiter": maxiter, "ftol": 1e-13})
+        except Exception:
+            return None, None
+        z = res.x
+        if not np.all(np.isfinite(z)):
+            return None, None
+        x, y, r = z[:N], z[N:2*N], z[2*N:]
+        d = np.hypot(x[I]-x[J], y[I]-y[J])
+        viol = (r[I]+r[J]-d).max()
+        wv = max((r-x).max(), (r+x-1).max(), (r-y).max(), (r+y-1).max())
+        if viol < 1e-9 and wv < 1e-9:
+            return float(r.sum() - 0.0), z
+    return None, None
+
+def random_start(rng):
+    kind = rng.integers(3)
+    if kind == 0:
+        p = rng.random((N, 2))
+    else:
+        nx = int(rng.integers(5, 8))
+        ny = int(np.ceil(N/nx))
+        pts = np.array([((i + 0.5 + (0.5*(j % 2) - 0.25)*(kind == 2))/nx, (j+0.5)/ny)
+                        for j in range(ny) for i in range(nx)])
+        p = pts[rng.permutation(len(pts))[:N]] + rng.normal(0, 0.03, (N, 2))
+    p = np.clip(p, 0.02, 0.98)
+    r = rng.uniform(0.03, 0.1, N)
+    return np.concatenate((p[:, 0], p[:, 1], r))
+
+def place_in_hole(z, k, rng):
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    P = rng.random((1500, 2))
+    mask = np.arange(N) != k
+    d = np.hypot(P[:, :1]-x[mask], P[:, 1:]-y[mask]) - r[mask]
+    c = np.minimum(d.min(1), np.minimum(P, 1-P).min(1))
+    if rng.random() < 0.7:
+        t = int(np.argmax(c))
+    else:
+        t = int(rng.choice(np.argsort(c)[-60:]))
+    x[k], y[k] = P[t]
+    r[k] = max(c[t], 0.005)
+
+def mutate(z, rng):
+    z = z.copy()
+    x, y, r = z[:N], z[N:2*N], z[2*N:]
+    t = rng.integers(6)
+    if t == 0:
+        for _ in range(int(rng.integers(1, 3))):
+            if rng.random() < 0.5:
+                k = int(rng.choice(np.argsort(r)[:8]))
+            else:
+                k = int(rng.integers(N))
+            place_in_hole(z, k, rng)
+    elif t in (1, 2):
+        for _ in range(int(rng.integers(1, 3))):
+            i = int(rng.integers(N))
+            cand = np.where(np.abs(r - r[i]) > 0.008)[0]
+            if len(cand) == 0:
+                continue
+            d = np.hypot(x[cand]-x[i], y[cand]-y[i])
+            if t == 1:
+                cand = cand[np.argsort(d)[:6]]
+            j = int(rng.choice(cand))
+            r[i], r[j] = r[j], r[i]
+    elif t == 3:
+        c = rng.random(2)
+        near = np.argsort(np.hypot(x-c[0], y-c[1]))[:int(rng.integers(3, 8))]
+        x[near] = x[rng.permutation(near)] + rng.normal(0, 0.03, len(near))
+        y[near] += rng.normal(0, 0.05, len(near))
+        r[near] *= 0.7
+    elif t == 4:
+        s = 10**rng.uniform(-2.2, -1.1)
+        x += rng.normal(0, s, N)
+        y += rng.normal(0, s, N)
+        r *= 0.9
+    else:
+        k = int(rng.integers(N))
+        r[k] *= rng.choice([0.3, 1.8])
+        place_in_hole(z, int(rng.integers(N)), rng)
+    z[:2*N] = np.clip(z[:2*N], 0.005, 0.995)
+    return z
+
+def worker(seed, wid, out, deadline):
+    rng = np.random.default_rng([seed, wid])
+    best, bz = 0.0, None
+    nopt = restarts = 0
+    while time.time() < deadline:
+        cur, cz = None, None
+        if bz is not None and restarts % 3 == 2:
+            z = bz
+            for _ in range(4):
+                z = mutate(z, rng)
+            cur, cz = solve(z)
+        if cz is None:
+            cur, cz = solve(random_start(rng))
+        restarts += 1
+        if cz is None:
+            continue
+        stall = 0
+        while stall < 250 and time.time() < deadline:
+            if cur > best + 1e-11:
+                best, bz = cur, cz.copy()
+                out.put(("best", wid, best, bz))
+            s, z = solve(mutate(cz, rng))
+            nopt += 1
+            stall += 1
+            if z is None:
+                continue
+            if s > cur + 1e-9:
+                cur, cz, stall = s, z, 0
+            elif s > cur - 2e-4 and abs(s-cur) > 1e-8 and rng.random() < 0.02:
+                cur, cz = s, z
+            elif s >= cur - 1e-9 and rng.random() < 0.3:
+                cur, cz = max(s, cur), z
+        out.put(("log", wid, f"w{wid} restart {restarts} ended {cur:.10f} best {best:.10f} nopt {nopt}", None))
+    out.put(("done", wid, nopt, None))
+
+def exact_fix(z):
+    x = [float(v) for v in z[:N]]
+    y = [float(v) for v in z[N:2*N]]
+    r = [float(v) for v in z[2*N:]]
+    X = [Fraction(v) for v in map(repr, x)]
+    Y = [Fraction(v) for v in map(repr, y)]
+    eps = 1e-14
+    while eps < 1e-6:
+        rr = [min(r[i], x[i], 1-x[i], y[i], 1-y[i]) - eps for i in range(N)]
+        R = [Fraction(repr(v)) for v in rr]
+        ok = all(R[i] > 0 and R[i] <= X[i] <= 1-R[i] and R[i] <= Y[i] <= 1-R[i] for i in range(N))
+        if ok:
+            ok = all((X[i]-X[j])**2 + (Y[i]-Y[j])**2 >= (R[i]+R[j])**2
+                     for i in range(N) for j in range(i+1, N))
+        if ok:
+            return float(sum(R)), [[x[i], y[i], rr[i]] for i in range(N)]
+        eps *= 2
+    return None, None
+
+def main():
+    seed = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    start = time.time()
+    deadline = start + TOTAL
+    out = mp.Queue()
+    ps = [mp.Process(target=worker, args=(seed, w, out, deadline), daemon=True) for w in range(2)]
+    for p in ps:
+        p.start()
+    best = 0.0
+    done = 0
+    total = 0
+    logs = 0
+    while done < 2 and time.time() < start + TOTAL + 10:
+        try:
+            kind, wid, val, z = out.get(timeout=1)
+        except Q.Empty:
+            continue
+        if kind == "best":
+            s, c = exact_fix(z)
+            if s is not None and s > best:
+                gain = s - best
+                best = s
+                with open("candidate.tmp", "w") as f:
+                    json.dump({"circles": c}, f)
+                os.replace("candidate.tmp", "candidate.json")
+                if gain > 1e-5:
+                    print(f"t={time.time()-start:.1f} w{wid} exact score {s:.13f} delta {s-BEST:.3e}", flush=True)
+        elif kind == "log":
+            logs += 1
+            print(val, flush=True)
+        else:
+            done += 1
+            total += val
+    for p in ps:
+        p.terminate()
+    print(f"FINAL exact score {best:.13f} known {BEST:.13f} delta {best-BEST:.3e} local opts {total}")
+
+if __name__ == "__main__":
+    main()
+```
+
+===== USER c33097c6c455
+Program 1 finished. Exit status: ok. Run time: 280.8 s. candidate.json written: yes. Last 4,000 characters of output:
+
+t=0.6 w0 exact score 2.8374695714904 delta -1.021e-01
+t=0.8 w1 exact score 2.8961247388736 delta -4.345e-02
+t=0.8 w1 exact score 2.8981382462910 delta -4.143e-02
+t=2.1 w1 exact score 2.9018128774928 delta -3.776e-02
+t=7.3 w1 exact score 2.9094064544677 delta -3.017e-02
+t=17.4 w0 exact score 2.9187794496490 delta -2.079e-02
+t=21.1 w0 exact score 2.9305737846894 delta -8.999e-03
+w0 restart 1 ended 2.9305737855 best 2.9305737855 nopt 388
+t=90.6 w1 exact score 2.9308792560637 delta -8.694e-03
+t=100.0 w0 exact score 2.9311684738990 delta -8.404e-03
+t=104.8 w0 exact score 2.9321562828082 delta -7.416e-03
+w1 restart 1 ended 2.9308792631 best 2.9308792631 nopt 865
+w0 restart 2 ended 2.9321562829 best 2.9321562829 nopt 959
+w1 restart 2 ended 2.9204051189 best 2.9308792631 nopt 1247
+t=227.1 w1 exact score 2.9334500050344 delta -6.123e-03
+w1 restart 3 ended 2.9334500051 best 2.9334500051 nopt 1704
+w1 restart 4 ended 2.9068686390 best 2.9334500051 nopt 1825
+w0 restart 3 ended 2.9242658772 best 2.9321562829 nopt 1876
+FINAL exact score 2.9334500050344 known 2.9395727712063 delta -6.123e-03 local opts 3701
+
+
+Write a second program, under the same rules. It starts fresh and cannot read the first candidate. You may repeat the first program if you think it cannot be improved. Reply with the program in a single ```python code block.
+
+===== ASSISTANT c33097c6c455
