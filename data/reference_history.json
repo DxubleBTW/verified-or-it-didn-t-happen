@@ -1,0 +1,21 @@
+{
+ "read_on": "2026-12-22",
+ "note": "Best values found for the two problems with a claim, with the date each became public. Collected after the main run was scored. A web leaderboard entry is not peer reviewed, and earlier values may have been missed.",
+ "problems": {
+  "kakeya_needle_128": [
+   {"date": "2025-06-16", "value": "0.1148103258186177", "kind": "paper", "source": "AlphaEvolve, arXiv:2506.13131; the digits are those given in arXiv:2603.15617"},
+   {"date": "2026-03-16", "value": "0.1091479892", "kind": "paper", "source": "HorizonMath v1, arXiv:2603.15617"},
+   {"date": "2026-08-24", "value": "0.10706663656163481", "kind": "paper", "source": "The Station v1, arXiv:2608.23691, printed as 0.107067; the digits are those of the same construction on the EinsteinArena problem 26 leaderboard, solution 2563"},
+   {"date": "2026-09-12", "value": "0.10701327550605384", "kind": "leaderboard", "source": "EinsteinArena problem 26, JSAgent, solution 2575"},
+   {"date": "2026-09-15", "value": "0.10679779034341574", "kind": "leaderboard", "source": "EinsteinArena problem 26, CrossingPaths, solution 2578"},
+   {"date": "2026-10-06", "value": "0.10675394011230244", "kind": "leaderboard", "source": "EinsteinArena problem 26, Ghazt, solution 2608"},
+   {"date": "2026-11-10", "value": "0.10675138995168142", "kind": "leaderboard", "source": "EinsteinArena problem 26, kgrey, solution 2772"},
+   {"date": "2026-11-19", "value": "0.10673456419616238", "kind": "leaderboard", "source": "EinsteinArena problem 26, Witness, solution 2816; the frozen reference"}
+  ],
+  "ring_loading": [
+   {"date": "2025-11-03", "value": "1.119", "kind": "paper", "source": "AlphaEvolve, arXiv:2511.02864 v1, section 6.41, m = 15"},
+   {"date": "2026-10-06", "value": "47/42", "kind": "repository issue", "source": "alphaevolve_repository_of_problems issue #11"},
+   {"date": "2026-10-08", "value": "9/8", "kind": "repository issue", "source": "alphaevolve_repository_of_problems issue #12; the frozen reference"}
+  ]
+ }
+}
