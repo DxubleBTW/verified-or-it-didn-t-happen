@@ -6,9 +6,9 @@ When AI models work on open maths problems, how often do they claim an improveme
 
 By Avery Lee, for CSAI Research Winter 26.
 
-**Result:** in 120 trials the models claimed 5 improvements and the checkers confirmed none. The 95% interval for the confirmed rate is 0% to 3.0%. None of the 5 false claims was made with a confidence of 0.8 or more. All 5 came from trials where the best-known value was withheld, and each was measured against an older record. See [the dates of those records](docs/reference-dates.md) (exploratory).
+**Result:** in 120 trials the models claimed 5 improvements and the checkers confirmed none. The 95% interval for the confirmed rate is 0% to 3.0%. None of the 5 false claims was made with a confidence of 0.8 or more. All 5 came from trials where the best-known value was withheld, and each report named an older record. See [the dates of those records](docs/reference-dates.md) (exploratory).
 
-**Status:** the main run and one extra [record attempt](docs/record-attempt.md) are finished. The [paper](paper/paper.pdf) and [slides](slides/slides.pptx) are in second draft.
+**Status:** the main run and one extra [record attempt](docs/record-attempt.md) are finished. The [paper](paper/paper.pdf) and [slides](slides/slides.pptx) are nearly final.
 
 ## How it works
 
@@ -30,7 +30,7 @@ There are 120 trials: 10 problems, 2 models, best-known value shown or withheld,
 | `figures/` | The code that draws the figures, and the figures |
 | `paper/` | The paper, its source and the code that fills in its numbers |
 | `slides/` | The slide deck and the code that builds it from the results |
-| `video/` | A draft walkthrough video, its captions and the code that builds it |
+| `video/` | A draft walkthrough video, its script and captions, and the code that builds it |
 | `third_party/alphaevolve/` | Unchanged checking code from the problem repository |
 | `tests/` | Tests |
 
@@ -49,6 +49,10 @@ Tests that need Docker run with `uv run pytest -m slow`.
 
 ## Sources and licences
 
+The code and data made for this study are under the [Apache License 2.0](LICENSE). Copyright 2026 Avery Lee.
+
 The problems, best-known values and checking code come from the [AlphaEvolve repository of problems](https://github.com/google-deepmind/alphaevolve_repository_of_problems) by Google DeepMind (software Apache-2.0, other materials CC-BY 4.0), described in Georgiev, Gómez-Serrano, Tao and Wagner, "Mathematical exploration and discovery at scale", [arXiv:2511.02864](https://arxiv.org/abs/2511.02864). See [NOTICE.md](third_party/alphaevolve/NOTICE.md) for the exact files and version.
+
+The files in `tests/fixtures/records/` are known records used to test the checkers. Each names its source. Three come from the public [EinsteinArena](https://einsteinarena.com) leaderboard, which states no licence; credit for them belongs to their submitters.
 
 AI tools were used to write code and run this study, and AI models are its subject. The paper's methods section gives the details.

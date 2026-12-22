@@ -32,7 +32,7 @@ _Abstract_—Language models are now credited with improving records on open mat
 ]
 
 = Introduction
-Systems built on language models have produced better constructions for open problems in combinatorics, geometry and analysis [1], [2]. Reports of this work describe what succeeded. A reader deciding how far to trust the next claim needs a different number: of all attempts, how many ended in a claim, and how many of those claims survived a check?
+Systems built on language models have produced better constructions for open problems in combinatorics, geometry and analysis [1], [2]. Reports of this work describe what succeeded. A reader deciding how far to trust the next claim needs a different number: of all attempts, how many ended in a claim, and how many of those claims survived a check? The need is growing because attempts are cheap. This study made #d.n of them in about eight hours on one personal computer.
 
 This paper measures that number in a small, fixed setting. We ask how often a model that attacks an open problem claims an improvement that exact checking confirms, and how often it makes a false claim with a stated probability of at least 0.8. The problems suit the question because an answer is a finite object, such as a list of points, whose score a short program can compute. No expert opinion is needed, and no model judges another.
 
@@ -123,6 +123,13 @@ The main run used #d.tokens million tokens and #d.hours hours of program time (@
 
 #wide[#figure(image("../figures/out/cost.svg", width: 80%), caption: [Cost of the main run.]) <cost>]
 
+= Impact
+Claims of new records can now be produced faster than experts can check them by hand. An unchecked one could enter a survey, set the target for the next search, or count as progress for the system that made it.
+
+Two checks would have stopped every false record in this study. The first is a current reference. All five claimed scores beat the value that the report itself named, so a check against that value would have passed them. All five failed against the reference we had found the day before. The second is exact arithmetic with a margin. In the record attempt, the repository's code alone would have reported two new records that are in fact slightly worse than the old one.
+
+The exact check is short code and needs no expert. The current reference is harder: it takes a dated search, and ours needed a correction. An author can do both before submitting, and so can a reviewer or the operator of a leaderboard. We suggest that a report of a new record state the record it beats, the date on which that record was looked up, the margin, and the total number of attempts.
+
 = Limits
 The results cover ten problems, two requested models from one company, one prompt design, small budgets and one day. They do not describe AI and mathematics in general. Improving these references is hard, so a confirmed rate near zero was likely from the start, and the 5 of 5 false share should not be read as a general rate.
 
@@ -131,10 +138,10 @@ The models were asked directly whether they claimed an improvement; unprompted c
 Reports of mathematical progress that turn out to be false cost reviewers time, and published failure rates may help readers set their trust. The same rates could be misread as a ranking of products. Five claims on two problems do not support one.
 
 = Conclusions
-In #d.n pre-registered trials with two requested models, Opus 5.6 claimed five improvements to open mathematics records and Sonnet 5.6 claimed none. None of the five was confirmed. No false claim had a stated probability of 0.8 or more. The scores behind them were reported correctly and beat the best earlier values that we could date to the start of September 2026, but not the records at the time of testing. A report of an improvement should therefore name the record it is compared with, its source, and the date on which that source was read. The comparison itself should be made by an exact check with a margin.
+In #d.n pre-registered trials with two requested models, Opus 5.6 claimed five improvements to open mathematics records and Sonnet 5.6 claimed none. None of the five was confirmed. No false claim had a stated probability of 0.8 or more. The scores behind them were reported correctly and beat the best earlier values that we could date to the start of September 2026, but not the records at the time of testing. Checked against the older values that the reports named, all five would have passed. A current, dated reference and an exact check are what separated a claimed record from a real one here.
 
 #heading(numbering: none)[Data and Code]
-The project repository holds the frozen plan, every prompt, answer, program, candidate and seed, both checkers, the analysis code and the code that draws the figures. Program output is kept up to the first megabyte plus the last 4,000 characters. The account's email address and the computer's user name were removed from saved files. Checking code from [2] is used under the Apache 2.0 licence and other material from that repository under CC BY 4.0.
+The project repository, github.com/DxubleBTW/\ verified-or-it-didn-t-happen, is public under the Apache 2.0 licence. It holds the frozen plan, every prompt, answer, program, candidate and seed, both checkers, the analysis code and the code that draws the figures. Program output is kept up to the first megabyte plus the last 4,000 characters. The account's email address and the computer's user name were removed from saved files. Checking code from [2] is used under the Apache 2.0 licence and other material from that repository under CC BY 4.0. Three record objects used to test the checkers come from the public EinsteinArena leaderboard, which states no licence.
 
 #heading(numbering: none)[References]
 #[
@@ -191,19 +198,19 @@ _Older models by problem, requested model and condition._ All 12 trials each on 
 ]
 
 #let checklist = (
-  ("1. Claims", "Yes", [The abstract and Section IV-A state the measured rates, and Section V limits them to these problems, models and budgets.]),
-  ("2. Limitations", "Yes", [Section V.]),
+  ("1. Claims", "Yes", [The abstract and Section IV-A state the measured rates, and Section VI limits them to these problems, models and budgets.]),
+  ("2. Limitations", "Yes", [Section VI.]),
   ("3. Theory and proofs", "N/A", [No theoretical results.]),
   ("4. Reproducibility", "Yes", [Every verdict and rate can be recomputed from the saved reports and candidates with the checking code. The answers cannot be regenerated, because calls to the models take no seed.]),
-  ("5. Open data and code", "No", [The data and code are in a repository that is private at the time of this version.]),
+  ("5. Open data and code", "Yes", [The repository is public, with instructions for scoring the saved answers again.]),
   ("6. Experimental details", "Yes", [Section III. Prompt templates are in the frozen plan, and the exact prompts sent and settings are saved with each trial.]),
   ("7. Statistical significance", "Yes", [Sections III-E and IV-A, with the source of variation and the assumptions behind the intervals.]),
   ("8. Compute", "Yes", [Sections III-C, III-G and IV-E.]),
-  ("9. Code of ethics", "Pending", [The author will confirm this before submission. The study has no human participants and collects no personal data.]),
-  ("10. Broader impacts", "Yes", [Last paragraph of Section V.]),
+  ("9. Code of ethics", "Yes", [The author read the code and found no conflict. The study has no human participants and publishes no personal data beyond names in citations.]),
+  ("10. Broader impacts", "Yes", [Section V, and the last paragraph of Section VI.]),
   ("11. Safeguards", "N/A", [No model or data with a high risk of misuse is released.]),
   ("12. Licences of existing assets", "Yes", [The problem repository and its paper are cited [2], and the Apache licence and a notice naming both licences are kept with the copied files.]),
-  ("13. New assets", "No", [The archive is documented, but the study's own code has no licence yet.]),
+  ("13. New assets", "Yes", [The code and trial archive are documented in the repository and licensed under Apache 2.0.]),
   ("14. Human subjects", "N/A", [None.]),
   ("15. Review board approval", "N/A", [None needed without human subjects.]),
   ("16. Use of language models", "Yes", [Section III-G. They are the subject of the study and were also used to prepare it.]),

@@ -2,13 +2,13 @@
 
     uv run --no-project --with python-pptx python video/build.py
 
-Needs Windows, PowerPoint and ffmpeg. The voice is the Windows speech voice unless video/voice/01.wav, 02.wav, ...
-exist; a recording replaces the computer voice for that slide.
+Needs Windows, PowerPoint and ffmpeg. Also writes video/script.md, the text to read aloud.
+The voice is the Windows speech voice unless video/voice/ holds a recording named 01, 02, ... (m4a, mp3 or wav); a
+recording replaces the computer voice for that slide.
 """
 import re
 import subprocess
 import tempfile
-import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -49,8 +49,8 @@ def powershell(folder, name, script, *args):
 
 
 def seconds(f):
-    with wave.open(str(f)) as w:
-        return w.getnframes() / w.getframerate()
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)], capture_output=True, text=True)
+    return float(out.stdout)
 
 
 def stamp(t):
@@ -64,20 +64,21 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         powershell(tmp, "export.ps1", EXPORT, DECK, tmp / "png")
-        own = {i: HERE / "voice" / f"{i + 1:02}.wav" for i in range(len(notes)) if (HERE / "voice" / f"{i + 1:02}.wav").exists()}
+        own = {int(f.stem) - 1: f for f in sorted((HERE / "voice").glob("[0-9][0-9].*")) if f.suffix.lower() in (".wav", ".m4a", ".mp3")}
         lines = [f"{tmp / f'{i:02}_{k:02}.wav'}\t{s}" for i, group in enumerate(sentences) if i not in own for k, s in enumerate(group)]
         if lines:
             (tmp / "lines.txt").write_text("\n".join(lines), encoding="utf-8")
             powershell(tmp, "speak.ps1", SPEAK, tmp / "lines.txt")
-        captions, clock, jobs = [], 0.0, []
+        captions, clock, jobs, lengths = [], 0.0, [], []
         for i, group in enumerate(sentences):
             if i in own:
                 total = seconds(own[i])
                 spans = [total * len(s) / sum(map(len, group)) for s in group]
-                inputs, chain = ["-i", own[i]], "[1:a]anull[v];"
+                inputs, chain = ["-i", own[i]], "[1:a]highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11[v];"
             else:
                 files = [tmp / f"{i:02}_{k:02}.wav" for k in range(len(group))]
-                spans = [seconds(f) + PAUSE for f in files]
+                with ThreadPoolExecutor(6) as pool:
+                    spans = [x + PAUSE for x in pool.map(seconds, files)]
                 inputs = [a for f in files for a in ("-i", f)]
                 chain = "".join(f"[{k + 1}:a]apad=pad_dur={PAUSE}[a{k}];" for k in range(len(files)))
                 chain += "".join(f"[a{k}]" for k in range(len(files))) + f"concat=n={len(files)}:v=0:a=1[v];"
@@ -87,12 +88,18 @@ def main():
                 at += d
             length = round((sum(spans) + TAIL) * 30) / 30
             clock += length
+            lengths.append(length)
             jobs.append(["ffmpeg", "-y", "-loop", "1", "-framerate", "30", "-i", tmp / "png" / f"Slide{i + 1}.PNG", *inputs, "-filter_complex",
                          f"{chain}[v]aresample=48000,apad[a];[0:v]format=yuv420p,fade=t=in:d=0.25[p]", "-map", "[p]", "-map", "[a]", "-t", f"{length:.4f}",
-                         "-c:v", "libx264", "-tune", "stillimage", "-crf", "20", "-c:a", "aac", "-ac", "2", "-b:a", "128k", tmp / f"{i:02}.mp4"])
+                         "-map_metadata", "-1", "-c:v", "libx264", "-tune", "stillimage", "-crf", "20", "-c:a", "aac", "-ac", "2", "-b:a", "128k", tmp / f"{i:02}.mp4"])
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(lambda j: run(*j), jobs))
         srt = "\n".join(f"{n}\n{stamp(a)} --> {stamp(b)}\n{s}\n" for n, (a, b, s) in enumerate(captions, 1))
+        script = ["# Walkthrough script", "", "One recording per slide. Name each file after its slide number: 01.m4a, 02.m4a and so on.", ""]
+        titles = [next(x.text_frame.text for x in s.shapes if x.is_placeholder and x.placeholder_format.type in (1, 3)) for s in Presentation(DECK).slides]
+        for i, (title, note) in enumerate(zip(titles, notes)):
+            script += [f"## {i + 1:02}. {title} (about {5 * round(lengths[i] / 5)} seconds)", "", note.strip(), ""]
+        (HERE / "script.md").write_text("\n".join(script), encoding="utf-8", newline="\n")
         (HERE / "walkthrough.srt").write_text(srt, encoding="utf-8", newline="\n")
         (tmp / "parts.txt").write_text("".join(f"file '{i:02}.mp4'\n" for i in range(len(notes))), encoding="utf-8")
         run("ffmpeg", "-y", "-f", "concat", "-i", tmp / "parts.txt", "-i", HERE / "walkthrough.srt", "-map", "0", "-map", "1", "-c", "copy", "-c:s", "mov_text",
