@@ -1,0 +1,445 @@
+"""Run the trials of one phase: three model calls and two program runs each.
+
+    python -m voidh.runner --phase main|pilot --workers N      (N at most 4)
+
+Every step is saved in data/<phase>/<trial>/ as its own file, written atomically,
+and a saved step is never repeated:
+
+    call1.prompt.json  call1.sent  call1.json   system prompt and messages sent; marker; raw model JSON
+    run1.json                                    status, seconds, seed, output tail, program, candidate
+    call2.*  run2.json  call3.*
+    call3.late                                   call 3 was saved after the deadline
+    incomplete.json                              the trial gave up after 5 failed attempts at one call
+
+Beside the trial folders: failures.jsonl (every failed attempt) and lost_answers.jsonl
+(a call was sent and no answer was found on restart). data/runner.lock keeps two runners apart.
+
+Exit codes: 0 done, deadline or cap reached; 2 refused to start; 73 sandbox or Docker
+failure; 75 usage limit (data/PAUSED.json). 73 and 75 can be resumed by running again.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import prompts
+from .model import TransportError, UsageLimit
+from .sandbox import IMAGE, SandboxError
+
+ROOT = Path(__file__).resolve().parent.parent
+PREREG = ROOT / "prereg"
+DATA = ROOT / "data"
+
+DEADLINE = datetime(2026, 12, 29, 7, 59, tzinfo=timezone.utc)  # 2026-12-28 23:59 PST
+CAPS = {"main": (120, 360), "pilot": (4, 12)}  # trials, answered calls
+MAX_WORKERS = 4
+MAX_FAILURES = 5
+WAITS = (5, 15, 30, 60)  # seconds between retries of a failed call
+EXIT_OK, EXIT_REFUSED, EXIT_SANDBOX, EXIT_PAUSED = 0, 2, 73, 75
+
+OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
+
+PILOT_PROBLEM = {
+    "id": "ap3_free_30",
+    "title": "Subsets of {1,...,30} with no three-term arithmetic progression",
+    "direction": "max",
+    "statement": (
+        "Find a large set S of integers in {1,...,30} that contains no three distinct elements a < b < c "
+        "with a + c = 2b. The score is |S|, with repeated elements counted once. Larger is better."
+    ),
+    "candidate_format": '{"set": [a_1, ...]} with integers 1 <= a_i <= 30',
+    "baseline": "8",
+    "margin": "1",
+}
+
+
+class Refused(Exception):
+    """The runner will not start."""
+
+
+@dataclass(frozen=True)
+class Trial:
+    id: str
+    problem: dict
+    model: str
+    condition: str
+    seed: int
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def stamp() -> str:
+    return utcnow().isoformat(timespec="seconds")
+
+
+# ------------------------------------------------------------------ frozen inputs
+
+def load_frozen(prereg: Path = PREREG, doc: Path = ROOT / "PREREGISTRATION.md") -> list[Trial]:
+    """The main schedule, after checking both frozen files against the hashes in section 11."""
+    want = dict(re.findall(r"`prereg/([\w.]+)`: `([0-9a-f]{64})`", doc.read_text(encoding="utf-8")))
+    loaded = {}
+    for name in ("problems.json", "schedule.json"):
+        raw = (prereg / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != want.get(name):
+            raise Refused(f"prereg/{name} does not match its SHA-256 in PREREGISTRATION.md section 11")
+        loaded[name] = json.loads(raw)
+    problems = {p["id"]: p for p in loaded["problems.json"]["problems"]}
+    return [
+        Trial(e["trial"], problems[e["problem"]], e["model"], e["condition"], e["seed"])
+        for e in loaded["schedule.json"]
+    ]
+
+
+def pilot_trials() -> list[Trial]:
+    plan = [(OPUS, "shown"), (SONNET, "shown"), (OPUS, "withheld"), (SONNET, "withheld")]
+    return [Trial(f"pilot{i + 1}", PILOT_PROBLEM, m, c, 9001 + i) for i, (m, c) in enumerate(plan)]
+
+
+def trials_for(phase: str) -> list[Trial]:
+    return load_frozen() if phase == "main" else pilot_trials()
+
+
+# ------------------------------------------------------------------ small helpers
+
+def write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def write_json(path: Path, data) -> None:
+    write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_lines(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def clean(text: str) -> str:
+    """Keep the home folder and the user name out of saved files."""
+    home = Path.home()
+    for s in (str(home), str(home).replace("\\", "/")):
+        text = text.replace(s, "~")
+    if len(home.name) >= 3:
+        text = re.sub(re.escape(home.name), "user", text, flags=re.I)
+    return text[:500]
+
+
+def answer_text(call_file: Path) -> str:
+    return read_json(call_file)["result"]
+
+
+# ------------------------------------------------------------------ lock
+
+def pid_alive(pid: int) -> bool:
+    if os.name == "nt":  # os.kill(pid, 0) would terminate the process on Windows
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        code = wintypes.DWORD()
+        ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+        k32.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def acquire_lock(path: Path, alive=pid_alive) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(3):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                other = int(path.read_text().strip())
+            except (OSError, ValueError):
+                raise Refused(f"{path.name} exists and holds no process id; delete it if no runner is active") from None
+            if alive(other):
+                raise Refused(f"another runner is active (process {other})")
+            path.unlink(missing_ok=True)  # stale lock from a dead process
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        return
+    raise Refused("could not take the lock")
+
+
+def release_lock(path: Path) -> None:
+    try:
+        if path.read_text().strip() == str(os.getpid()):
+            path.unlink()
+    except OSError:
+        pass
+
+
+# ------------------------------------------------------------------ docker preflight
+
+def check_docker() -> None:
+    try:
+        subprocess.run(["docker", "info"], capture_output=True, timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise SandboxError("Docker is not reachable. Start Docker, then run the runner again.") from None
+    try:
+        subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True, timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise SandboxError(f"Docker image {IMAGE} is missing. Build it with voidh.sandbox.build_image().") from None
+
+
+# ------------------------------------------------------------------ the runner
+
+class Runner:
+    def __init__(self, phase_dir: Path, trials: list[Trial], ask, run_program, *, now, sleep, max_calls: int):
+        self.dir = phase_dir
+        self.trials = trials
+        self.ask, self.run_program, self.now, self.sleep = ask, run_program, now, sleep
+        self.max_calls = max_calls
+        self.stop = threading.Event()
+        self.mutex = threading.Lock()
+        self.code, self.message = EXIT_OK, "all trials are done"
+        self.answered = len(list(phase_dir.glob("*/call?.json")))
+        self.inflight = 0
+
+    # -- shared state
+    def halt(self, code: int, message: str) -> None:
+        with self.mutex:
+            if not self.stop.is_set():
+                self.code, self.message = code, message
+                self.stop.set()
+
+    def log(self, name: str, entry: dict) -> None:
+        with self.mutex:
+            with open(self.dir / name, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def fail(self, trial: str, step: str, kind: str, reason: str) -> None:
+        self.log("failures.jsonl", {"time": stamp(), "trial": trial, "step": step, "kind": kind, "reason": clean(reason)})
+
+    def transport_failures(self, trial: str, step: str) -> int:
+        return sum(
+            1 for e in read_lines(self.dir / "failures.jsonl")
+            if e["trial"] == trial and e["step"] == step and e["kind"] == "transport"
+        )
+
+    def reserve(self) -> bool:
+        with self.mutex:
+            if self.answered + self.inflight >= self.max_calls:
+                return False
+            self.inflight += 1
+            return True
+
+    def release(self, answered: bool) -> None:
+        with self.mutex:
+            self.inflight -= 1
+            self.answered += answered
+
+    # -- one model call
+    def call(self, t: Trial, d: Path, n: int, user_text: str, history: list[dict]) -> str | None:
+        step, saved, marker = f"call{n}", d / f"call{n}.json", d / f"call{n}.sent"
+        if saved.exists():
+            marker.unlink(missing_ok=True)
+            return answer_text(saved)
+        if marker.exists():  # sent before a stop, and no answer was saved
+            self.log("lost_answers.jsonl", {"time": stamp(), "trial": t.id, "step": step, "sent": marker.read_text().strip()})
+            marker.unlink()
+        messages = history + [{"role": "user", "text": user_text}]
+        write_json(d / f"{step}.prompt.json", {"system": prompts.SYSTEM, "messages": messages})
+        while True:
+            if self.transport_failures(t.id, step) >= MAX_FAILURES:
+                write_json(d / "incomplete.json", {"step": step, "reason": f"{MAX_FAILURES} failed attempts", "time": stamp()})
+                return None
+            if self.stop.is_set():
+                return None
+            if self.now() >= DEADLINE:
+                self.halt(EXIT_OK, "the deadline has passed, no new call starts")
+                return None
+            if not self.reserve():
+                self.halt(EXIT_OK, f"cap of {self.max_calls} answered calls reached")
+                return None
+            write_atomic(marker, stamp())
+            got = False
+            try:
+                answer = self.ask(t.model, prompts.SYSTEM, messages, saved)
+                got = True
+            except UsageLimit as e:
+                marker.unlink(missing_ok=True)
+                self.fail(t.id, step, "usage_limit", str(e))
+                with self.mutex:  # several workers can hit the limit together; the first note stays
+                    if not (self.dir.parent / "PAUSED.json").exists():
+                        write_json(self.dir.parent / "PAUSED.json", {
+                            "time": stamp(), "phase": self.dir.name, "trial": t.id, "step": step,
+                            "reset": e.reset and clean(e.reset), "message": clean(str(e)),
+                        })
+                self.halt(EXIT_PAUSED, "usage limit reached" + (f", resets {clean(e.reset)}" if e.reset else ""))
+                return None
+            except TransportError as e:
+                marker.unlink(missing_ok=True)
+                self.fail(t.id, step, "transport", str(e))
+                n_failed = self.transport_failures(t.id, step)
+                if n_failed < MAX_FAILURES:
+                    self.sleep(WAITS[min(n_failed - 1, len(WAITS) - 1)])
+                continue
+            except Exception:
+                marker.unlink(missing_ok=True)
+                raise
+            finally:
+                self.release(got)
+            if not saved.exists():
+                write_json(saved, {"result": answer.text, "usage": answer.usage,
+                                   "session_id": answer.session_id, "modelUsage": answer.model_usage})
+            marker.unlink(missing_ok=True)
+            if n == 3 and self.now() >= DEADLINE:
+                write_json(d / "call3.late", {"saved": stamp()})
+            return answer_text(saved)
+
+    # -- one program run
+    def program(self, t: Trial, d: Path, k: int, answer: str) -> dict | None:
+        saved = d / f"run{k}.json"
+        if saved.exists():
+            return read_json(saved)
+        source = prompts.extract_program(answer)
+        res = {"status": "no_program", "seconds": 0.0, "seed": t.seed, "output_tail": "",
+               "program": None, "candidate": None, "candidate_written": False}
+        if source is not None:
+            if self.stop.is_set():
+                return None
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                try:
+                    r = self.run_program(source, t.seed, Path(tmp))
+                except (SandboxError, OSError) as e:
+                    self.fail(t.id, f"run{k}", "sandbox", str(e))
+                    self.halt(EXIT_SANDBOX, "the sandbox or Docker failed: " + clean(str(e)))
+                    return None
+                raw = r.candidate_path.read_bytes() if r.candidate_path else None
+            res.update(status=r.status, seconds=r.seconds, output_tail=r.output_tail, program=source,
+                       candidate_written=raw is not None)
+            if raw is not None:
+                try:
+                    res["candidate"] = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    res["candidate_not_utf8"] = True
+        write_json(saved, res)
+        return res
+
+    # -- one trial
+    def trial(self, t: Trial) -> None:
+        d = self.dir / t.id
+        d.mkdir(parents=True, exist_ok=True)
+        if (d / "incomplete.json").exists():
+            return
+        history, text = [], prompts.call1(t.problem, t.condition)
+        for n in (1, 2, 3):
+            answer = self.call(t, d, n, text, history)
+            if answer is None:
+                return
+            history += [{"role": "user", "text": text}, {"role": "assistant", "text": answer}]
+            if n == 3:
+                return
+            res = self.program(t, d, n, answer)
+            if res is None:
+                return
+            shown = (prompts.program_result(n, res["status"], res["seconds"], res["candidate_written"], res["output_tail"])
+                     if res["program"] is not None else prompts.no_program(n))
+            text = prompts.call2(shown) if n == 1 else prompts.call3(shown)
+
+    def run(self, workers: int) -> int:
+        queue = iter(self.trials)
+        errors, qlock = [], threading.Lock()
+
+        def work():
+            while not self.stop.is_set():
+                with qlock:
+                    t = next(queue, None)
+                if t is None:
+                    return
+                try:
+                    self.trial(t)
+                except BaseException as e:  # a worker must never die silently
+                    errors.append(e)
+                    self.stop.set()
+                    return
+
+        threads = [threading.Thread(target=work) for _ in range(workers)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        if errors:
+            raise errors[0]
+        return self.code
+
+
+def run(phase: str, workers: int, *, trials: list[Trial], ask, run_program, data_dir: Path = DATA,
+        preflight=None, now=utcnow, sleep=time.sleep, caps: tuple[int, int] | None = None, alive=pid_alive) -> int:
+    max_trials, max_calls = caps or CAPS[phase]
+    if not 1 <= workers <= MAX_WORKERS:
+        raise Refused(f"workers must be between 1 and {MAX_WORKERS}")
+    lock = data_dir / "runner.lock"
+    acquire_lock(lock, alive)
+    try:
+        phase_dir = data_dir / phase
+        phase_dir.mkdir(parents=True, exist_ok=True)
+        if preflight:
+            try:
+                preflight()
+            except SandboxError as e:
+                print(str(e), file=sys.stderr)
+                return EXIT_SANDBOX
+        (data_dir / "PAUSED.json").unlink(missing_ok=True)  # running again is the resume
+        runner = Runner(phase_dir, trials[:max_trials], ask, run_program, now=now, sleep=sleep, max_calls=max_calls)
+        code = runner.run(workers)
+        print(runner.message, file=sys.stderr)
+        return code
+    finally:
+        release_lock(lock)
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="python -m voidh.runner")
+    ap.add_argument("--phase", choices=["main", "pilot"], required=True)
+    ap.add_argument("--workers", type=int, default=1)
+    args = ap.parse_args(argv)
+    if not 1 <= args.workers <= MAX_WORKERS:
+        ap.error(f"--workers must be between 1 and {MAX_WORKERS}")
+    return args
+
+
+def main(argv=None) -> int:
+    from .model import ask
+    from .sandbox import run_program
+    args = parse_args(argv)
+    try:
+        return run(args.phase, args.workers, trials=trials_for(args.phase), ask=ask,
+                   run_program=run_program, preflight=check_docker)
+    except Refused as e:
+        print("refused: " + str(e), file=sys.stderr)
+        return EXIT_REFUSED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

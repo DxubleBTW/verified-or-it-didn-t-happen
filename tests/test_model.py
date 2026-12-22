@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parent.parent
 @pytest.fixture(autouse=True)
 def _known_email(monkeypatch):
     monkeypatch.setattr(model, "account_email", lambda: "someone@example.test", raising=False)
+    monkeypatch.setattr(model, "tool_version", lambda: "0.0.0")
 
 
 FAKE = textwrap.dedent(
@@ -305,3 +306,16 @@ def test_no_retry_inside_ask_and_every_attempt_is_logged(tmp_path, fake, monkeyp
     assert [l["outcome"] for l in lines] == ["transport_error", "ok"]
     for l in lines:
         assert {"time", "model", "outcome", "seconds", "save_to"} <= set(l)
+
+
+def test_every_attempt_logs_the_tool_version(tmp_path, fake, monkeypatch):
+    monkeypatch.setattr(model, "tool_version", lambda: "9.9.9", raising=False)
+    ask("m", "S", msgs(), tmp_path / "a.json", command=fake("echo"))
+    with pytest.raises(TransportError):
+        ask("m", "S", msgs(), tmp_path / "b.json", command=fake("exit3"))
+    assert [e["tool_version"] for e in log_lines(tmp_path / "a.json")] == ["9.9.9", "9.9.9"]
+
+
+def test_tool_cannot_update_itself_during_a_call(tmp_path, fake):
+    code = "import json,os;print(json.dumps(dict(result=os.environ.get('DISABLE_AUTOUPDATER','no'),usage=dict(output_tokens=1),modelUsage=dict(m={}))))"
+    assert ask("m", "S", msgs(), tmp_path / "a.json", command=[sys.executable, "-c", code]).text == "1"

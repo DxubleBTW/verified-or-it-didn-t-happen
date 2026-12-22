@@ -51,6 +51,14 @@ def resolve_claude() -> str:
     return found
 
 
+def tool_version() -> str | None:
+    try:
+        done = subprocess.run([resolve_claude(), "--version"], capture_output=True, text=True, timeout=60)
+        return done.stdout.split()[0] if done.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError, TransportError):
+        return None
+
+
 def default_command(model: str, system: str, exe: str | None = None) -> list[str]:
     return [
         exe or resolve_claude(), "-p", "--no-chrome", "--safe-mode", "--setting-sources", "",
@@ -126,7 +134,8 @@ def _fail(reason: str, text: str = ""):
 
 def _attempt(cmd: list[str], prompt: str, cwd: str, model: str, email: str) -> tuple[Answer, dict]:
     try:
-        done = subprocess.run(cmd, input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, timeout=TIMEOUT_S)
+        done = subprocess.run(cmd, input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, timeout=TIMEOUT_S,
+                              env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
     except subprocess.TimeoutExpired:
         raise TransportError(f"timed out after {TIMEOUT_S} s") from None
     except OSError as e:
@@ -184,7 +193,8 @@ def ask(model: str, system: str, messages: list[dict], save_to: Path, *,
     if cwd is None:
         scratch = tempfile.mkdtemp(prefix="w")
         cwd = scratch
-    entry = {"time": datetime.now(timezone.utc).isoformat(), "model": model, "save_to": save_to.name}
+    entry = {"time": datetime.now(timezone.utc).isoformat(), "model": model, "save_to": save_to.name,
+             "tool_version": tool_version()}
     start = time.monotonic()
     try:
         cmd = list(command) if command else default_command(model, system)
